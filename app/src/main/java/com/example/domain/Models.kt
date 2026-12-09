@@ -140,9 +140,12 @@ object BikeCareCalculations {
         return avg.roundToInt().coerceIn(0, 100)
     }
 
+    const val WARNING_THRESHOLD_PERCENT = 20
+    const val CRITICAL_THRESHOLD_PERCENT = 10
+
     fun healthStatus(percent: Int): HealthStatus = when {
-        percent >= 75 -> HealthStatus.GOOD
-        percent >= 40 -> HealthStatus.WARNING
+        percent > WARNING_THRESHOLD_PERCENT -> HealthStatus.GOOD
+        percent > CRITICAL_THRESHOLD_PERCENT -> HealthStatus.WARNING
         else -> HealthStatus.CRITICAL
     }
 }

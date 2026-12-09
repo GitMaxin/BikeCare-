@@ -68,6 +68,7 @@ import com.example.ui.UiState
 import com.example.ui.components.ComponentProgressCard
 import com.example.ui.components.DeleteConfirmationDialog
 import com.example.ui.components.HealthRing
+import com.example.ui.components.ReplaceComponentDialog
 import com.example.ui.theme.CriaGold
 import com.example.ui.theme.Emerald50
 import com.example.ui.theme.Emerald500
@@ -93,6 +94,7 @@ fun BikeDetailScreen(
     onSaveMileage: (String, Double) -> Unit,
     onAddComponent: (Bike) -> Unit,
     onEditComponent: (Bike, BikeComponent) -> Unit,
+    onReplaceComponent: (Bike, BikeComponent, Double?) -> Unit,
     onDeleteComponent: (BikeComponent) -> Unit,
     onOpenMaintenanceHistory: (String) -> Unit
 ) {
@@ -101,6 +103,7 @@ fun BikeDetailScreen(
     val allComponents = (componentsState as? UiState.Success)?.data ?: emptyList()
 
     var componentPendingDelete by remember { mutableStateOf<BikeComponent?>(null) }
+    var componentPendingReplace by remember { mutableStateOf<BikeComponent?>(null) }
 
     if (componentPendingDelete != null) {
         val target = componentPendingDelete!!
@@ -111,6 +114,19 @@ fun BikeDetailScreen(
                 onDeleteComponent(target)
             },
             onDismiss = { componentPendingDelete = null }
+        )
+    }
+
+    if (componentPendingReplace != null && bike != null) {
+        val target = componentPendingReplace!!
+        ReplaceComponentDialog(
+            component = target,
+            bikeTotalKm = bike.totalKm,
+            onConfirm = { calibratedKm ->
+                componentPendingReplace = null
+                onReplaceComponent(bike, target, calibratedKm)
+            },
+            onDismiss = { componentPendingReplace = null }
         )
     }
 
@@ -513,8 +529,9 @@ fun BikeDetailScreen(
                 ComponentProgressCard(
                     component = component,
                     bikeTotalKm = bike.totalKm,
-                    showInstallDate = true,
+                    showInstallDate = false,
                     showActions = true,
+                    onReplace = { componentPendingReplace = component },
                     onEdit = { onEditComponent(bike, component) },
                     onDelete = { componentPendingDelete = component }
                 )

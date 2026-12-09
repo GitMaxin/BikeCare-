@@ -91,6 +91,20 @@ class BikeCareRepository(
         )
     }
 
+    suspend fun getBikesOnce(userId: String): List<Bike> {
+        val uid = requireUserId()
+        check(uid == userId) { "Usuário autenticado divergente." }
+        val snapshot = db.collection("users").document(uid).collection("bikes").get().await()
+        return snapshot.toObjects(Bike::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun getComponentsOnce(userId: String): List<BikeComponent> {
+        val uid = requireUserId()
+        check(uid == userId) { "Usuário autenticado divergente." }
+        val snapshot = db.collection("users").document(uid).collection("components").get().await()
+        return snapshot.toObjects(BikeComponent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
     private fun logStreamErrorIfActive(error: Throwable, uid: String, path: String) {
         val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()

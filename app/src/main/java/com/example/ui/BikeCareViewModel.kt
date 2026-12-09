@@ -1,9 +1,12 @@
 package com.example.ui
 
+import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.ComponentAiEstimator
+import com.example.ai.ComponentLifespanEstimate
 import com.example.data.BikeCareRepository
 import com.example.domain.Bike
 import com.example.domain.BikeComponent
@@ -11,12 +14,20 @@ import com.example.domain.BikeType
 import com.example.domain.ComponentType
 import com.example.domain.Formatters
 import com.example.domain.MaintenanceRecord
+import com.example.domain.UsageProfile
+import com.example.notifications.BackgroundWorkScheduler
+import com.example.notifications.BikeCareNotifier
+import com.example.notifications.NotificationPreferences
+import com.example.notifications.NotificationPreferencesStore
+import com.example.notifications.WearNotificationEvaluator
 import com.example.strava.StravaGearDto
 import com.example.strava.StravaOAuthManager
 import com.example.strava.StravaSession
 import com.example.strava.StravaTokenStore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -25,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -36,12 +48,22 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
+sealed interface AiEstimateUiState {
+    data object Idle : AiEstimateUiState
+    data object Loading : AiEstimateUiState
+    data class Success(val estimate: ComponentLifespanEstimate) : AiEstimateUiState
+    data class Error(val message: String) : AiEstimateUiState
+}
+
 class BikeCareViewModel(
+    appContext: Context,
     private val repository: BikeCareRepository,
     private val stravaOAuthManager: StravaOAuthManager,
     stravaTokenStore: StravaTokenStore,
+    private val notificationPrefsStore: NotificationPreferencesStore,
     private val currentUserId: String
 ) : ViewModel() {
+    private val appContext = appContext.applicationContext
 
     val bikesState: StateFlow<UiState<List<Bike>>> = repository.observeBikes(currentUserId)
         .map<List<Bike>, UiState<List<Bike>>> { UiState.Success(it) }
@@ -101,8 +123,67 @@ class BikeCareViewModel(
             initialValue = StravaSession()
         )
 
+    val notificationPreferences: StateFlow<NotificationPreferences> =
+        notificationPrefsStore.observePreferences(currentUserId)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = NotificationPreferences()
+            )
+
     val isStravaConfigured: Boolean
         get() = stravaOAuthManager.isConfigured()
+
+    init {
+        viewModelScope.launch {
+            var lastStravaWorkerState: Boolean? = null
+            var lastSealantWorkerState: Boolean? = null
+            combine(
+                bikesState,
+                componentsState,
+                stravaSession,
+                notificationPreferences
+            ) { bikesUi, compsUi, session, prefs ->
+                NotificationEvalInput(bikesUi, compsUi, session, prefs)
+            }.collect { (bikesUi, compsUi, session, prefs) ->
+                val shouldRunStrava = isStravaConfigured &&
+                    session.isConnected &&
+                    prefs.stravaBackgroundSyncEnabled
+                if (lastStravaWorkerState != shouldRunStrava) {
+                    BackgroundWorkScheduler.syncStravaWorker(this@BikeCareViewModel.appContext, shouldRunStrava)
+                    lastStravaWorkerState = shouldRunStrava
+                }
+
+                val bikes = (bikesUi as? UiState.Success)?.data
+                val components = (compsUi as? UiState.Success)?.data
+                if (bikes != null && components != null) {
+                    val hasSealant = components.any { it.typeEnum == ComponentType.SEALANT }
+                    val shouldRunSealant = hasSealant && prefs.sealantReminderEnabled
+                    if (lastSealantWorkerState != shouldRunSealant) {
+                        BackgroundWorkScheduler.syncSealantWorker(this@BikeCareViewModel.appContext, shouldRunSealant)
+                        lastSealantWorkerState = shouldRunSealant
+                    }
+
+                    WearNotificationEvaluator.evaluateWearAlerts(
+                        context = this@BikeCareViewModel.appContext,
+                        prefsStore = notificationPrefsStore,
+                        userId = currentUserId,
+                        bikes = bikes,
+                        components = components,
+                        notifyEnabled = prefs.wearAlertsEnabled
+                    )
+                    WearNotificationEvaluator.evaluateSealantReminders(
+                        context = this@BikeCareViewModel.appContext,
+                        prefsStore = notificationPrefsStore,
+                        userId = currentUserId,
+                        bikes = bikes,
+                        components = components,
+                        prefs = prefs
+                    )
+                }
+            }
+        }
+    }
 
     private val _stravaBikes = MutableStateFlow<List<StravaGearDto>>(emptyList())
     val stravaBikes: StateFlow<List<StravaGearDto>> = _stravaBikes.asStateFlow()
@@ -125,6 +206,51 @@ class BikeCareViewModel(
     private val _snackbarEvents = MutableSharedFlow<String>()
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
+    private val componentAiEstimator by lazy { ComponentAiEstimator() }
+    private var aiEstimateJob: Job? = null
+
+    private val _aiEstimateState = MutableStateFlow<AiEstimateUiState>(AiEstimateUiState.Idle)
+    val aiEstimateState: StateFlow<AiEstimateUiState> = _aiEstimateState.asStateFlow()
+
+    fun estimateComponentLifespan(
+        bike: Bike,
+        componentType: ComponentType,
+        componentModelName: String,
+        usageProfile: UsageProfile
+    ) {
+        aiEstimateJob?.cancel()
+        aiEstimateJob = viewModelScope.launch {
+            _aiEstimateState.value = AiEstimateUiState.Loading
+            try {
+                val estimate = componentAiEstimator.estimateLifespan(
+                    bike = bike,
+                    componentType = componentType,
+                    componentModelName = componentModelName,
+                    usageProfile = usageProfile
+                )
+                _aiEstimateState.value = AiEstimateUiState.Success(estimate)
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI lifespan estimation timed out after fallback attempt", e)
+                _aiEstimateState.value = AiEstimateUiState.Error(
+                    "A estimativa por IA demorou demais para responder. Tente novamente."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI lifespan estimation failed", e)
+                _aiEstimateState.value = AiEstimateUiState.Error(
+                    e.localizedMessage ?: "Não foi possível consultar a IA agora."
+                )
+            }
+        }
+    }
+
+    fun clearAiEstimate() {
+        aiEstimateJob?.cancel()
+        aiEstimateJob = null
+        _aiEstimateState.value = AiEstimateUiState.Idle
+    }
+
     fun selectHomeBike(bikeId: String) {
         _selectedHomeBikeId.value = bikeId
     }
@@ -145,6 +271,41 @@ class BikeCareViewModel(
 
     fun dismissStravaLinkSheet() {
         _showStravaLinkSheet.value = false
+    }
+
+    fun setWearAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            notificationPrefsStore.setWearAlertsEnabled(currentUserId, enabled)
+        }
+    }
+
+    fun setStravaBackgroundSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            notificationPrefsStore.setStravaBackgroundSyncEnabled(currentUserId, enabled)
+        }
+    }
+
+    fun setStravaSyncNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            notificationPrefsStore.setStravaSyncNotificationsEnabled(currentUserId, enabled)
+        }
+    }
+
+    fun setSealantReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            notificationPrefsStore.setSealantReminderEnabled(currentUserId, enabled)
+        }
+    }
+
+    fun setSealantIntervalDays(days: Int) {
+        viewModelScope.launch {
+            notificationPrefsStore.setSealantIntervalDays(currentUserId, days)
+        }
+    }
+
+    fun sendTestNotification() {
+        BikeCareNotifier.notifyTestAlert(appContext)
+        showMessage("Notificação de teste enviada!")
     }
 
     fun onStravaCardClicked(launchBrowser: (Intent) -> Unit) {
@@ -423,8 +584,38 @@ class BikeCareViewModel(
     fun deleteComponent(componentId: String) {
         viewModelScope.launch {
             repository.deleteComponent(componentId)
-                .onSuccess { _snackbarEvents.emit("Componente excluído.") }
+                .onSuccess {
+                    notificationPrefsStore.resetComponentAlertState(currentUserId, componentId)
+                    _snackbarEvents.emit("Componente excluído.")
+                }
                 .onFailure { _snackbarEvents.emit(it.localizedMessage ?: "Erro ao excluir componente.") }
+        }
+    }
+
+    fun replaceComponent(
+        component: BikeComponent,
+        currentBikeKm: Double,
+        updatedLifespanKm: Double? = null
+    ) {
+        val nextLifespan = updatedLifespanKm?.takeIf { it >= 100.0 }
+            ?: com.example.domain.BikeCareCalculations.effectiveLifespanKm(component)
+        viewModelScope.launch {
+            repository.saveComponent(
+                existingComponentId = component.id,
+                bikeId = component.bikeId,
+                componentType = component.typeEnum,
+                customName = component.customName,
+                installDate = Formatters.todayIsoDate(),
+                kmAtInstall = currentBikeKm,
+                recommendedLifespan = nextLifespan,
+                customLifespan = null,
+                notes = component.notes
+            ).onSuccess {
+                notificationPrefsStore.resetComponentAlertState(currentUserId, component.id)
+                _snackbarEvents.emit("Troca registrada! Desgaste zerado para ${component.displayName}.")
+            }.onFailure { err ->
+                _snackbarEvents.emit(err.localizedMessage ?: "Erro ao registrar troca do componente.")
+            }
         }
     }
 
@@ -471,6 +662,13 @@ class BikeCareViewModel(
                 .onFailure { _snackbarEvents.emit(it.localizedMessage ?: "Erro ao excluir registro.") }
         }
     }
+
+    private data class NotificationEvalInput(
+        val bikesUi: UiState<List<Bike>>,
+        val compsUi: UiState<List<BikeComponent>>,
+        val session: StravaSession,
+        val prefs: NotificationPreferences
+    )
 
     private companion object {
         const val TAG = "BikeCareVM"

@@ -6,4 +6,11 @@
     <string name="nav_expenses">Gastos</string>
     <string name="sign_in_google">Entrar com Google</string>
     <string name="sign_out">Sair</string>
+    <string name="notifications_title">Notificações</string>
+    <string name="channel_wear_name">Alertas de desgaste</string>
+    <string name="channel_wear_desc">Avisos quando uma peça atinge 20% ou 10% de vida útil restante</string>
+    <string name="channel_strava_name">Sincronização Strava</string>
+    <string name="channel_strava_desc">Resumo quando novos quilômetros do Strava são sincronizados em segundo plano</string>
+    <string name="channel_sealant_name">Lembrete de selante</string>
+    <string name="channel_sealant_desc">Lembrete periódico para conferir o selante tubeless nas bikes cadastradas</string>
 </resources>

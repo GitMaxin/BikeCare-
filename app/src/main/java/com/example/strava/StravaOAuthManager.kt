@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -52,7 +51,8 @@ class StravaOAuthManager(
 
         var serverSocket: ServerSocket? = null
         try {
-            serverSocket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply {
+            // Dual-stack wildcard socket so both IPv4 (127.0.0.1) and IPv6 (::1) localhost work
+            serverSocket = ServerSocket(0, 16).apply {
                 soTimeout = CALLBACK_TIMEOUT_MS
             }
             val port = serverSocket.localPort
@@ -180,67 +180,93 @@ class StravaOAuthManager(
     }
 
     private fun awaitLoopbackCallback(serverSocket: ServerSocket): Map<String, String> {
-        serverSocket.accept().use { client ->
-            val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
-            val requestLine = reader.readLine().orEmpty()
-            // Drain headers safely
-            var line: String? = reader.readLine()
-            while (!line.isNullOrEmpty()) {
-                line = reader.readLine()
-            }
-
-            // Static HTML response (never echoes untrusted query params)
-            val html = """
-                <!DOCTYPE html>
-                <html lang="pt-BR">
-                <head>
-                  <meta charset="utf-8"/>
-                  <meta name="viewport" content="width=device-width,initial-scale=1"/>
-                  <title>BikeCare &amp; Strava</title>
-                  <style>
-                    body{font-family:sans-serif;background:#F8FAFC;color:#0F172A;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;}
-                    .card{background:#fff;border-radius:20px;padding:32px;max-width:360px;box-shadow:0 4px 20px rgba(15,23,42,.08);}
-                    h1{color:#059669;font-size:22px;margin:0 0 8px;}
-                    p{color:#64748B;font-size:15px;margin:0;}
-                  </style>
-                </head>
-                <body>
-                  <div class="card">
-                    <h1>Strava conectado!</h1>
-                    <p>Pode fechar esta aba e voltar ao aplicativo BikeCare.</p>
-                  </div>
-                </body>
-                </html>
-            """.trimIndent()
-            val bodyBytes = html.toByteArray(StandardCharsets.UTF_8)
-            val writer = OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)
-            writer.write("HTTP/1.1 200 OK\r\n")
-            writer.write("Content-Type: text/html; charset=UTF-8\r\n")
-            writer.write("Content-Length: ${bodyBytes.size}\r\n")
-            writer.write("Connection: close\r\n\r\n")
-            writer.write(html)
-            writer.flush()
-
-            // Parse request target query string: "GET /strava-callback?code=... HTTP/1.1"
-            val parts = requestLine.split(" ")
-            val target = parts.getOrNull(1).orEmpty()
-            val query = target.substringAfter("?", "")
-            if (query.isEmpty()) return emptyMap()
-            return query.split("&").mapNotNull { pair ->
-                val idx = pair.indexOf('=')
-                if (idx <= 0) null
-                else {
-                    val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
-                    val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
-                    k to v
+        val deadlineMs = System.currentTimeMillis() + CALLBACK_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadlineMs) {
+            val remainingMs = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1000)
+            serverSocket.soTimeout = remainingMs
+            serverSocket.accept().use { client ->
+                if (!client.inetAddress.isLoopbackAddress) {
+                    return@use
                 }
-            }.toMap()
+                val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
+                val requestLine = reader.readLine().orEmpty()
+                var line: String? = reader.readLine()
+                while (!line.isNullOrEmpty()) {
+                    line = reader.readLine()
+                }
+
+                // Ignore speculative preconnects from Chrome
+                if (requestLine.isBlank()) {
+                    return@use
+                }
+
+                val target = requestLine.split(" ").getOrNull(1).orEmpty()
+                val path = target.substringBefore("?")
+                if (path != "/strava-callback") {
+                    val writer = OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)
+                    writer.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    writer.flush()
+                    return@use
+                }
+
+                val query = target.substringAfter("?", "")
+                val params = if (query.isEmpty()) {
+                    emptyMap()
+                } else {
+                    query.split("&").mapNotNull { pair ->
+                        val idx = pair.indexOf('=')
+                        if (idx <= 0) null
+                        else {
+                            val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                            val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                            k to v
+                        }
+                    }.toMap()
+                }
+
+                // Static HTML response (never echoes untrusted query params) + deep-link return to app
+                val html = """
+                    <!DOCTYPE html>
+                    <html lang="pt-BR">
+                    <head>
+                      <meta charset="utf-8"/>
+                      <meta name="viewport" content="width=device-width,initial-scale=1"/>
+                      <meta http-equiv="refresh" content="0;url=bikecare://strava-done"/>
+                      <title>BikeCare &amp; Strava</title>
+                      <style>
+                        body{font-family:sans-serif;background:#FAF0D4;color:#1D042E;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;}
+                        .card{background:#fff;border-radius:20px;padding:32px;max-width:360px;box-shadow:0 4px 20px rgba(74,8,112,.1);}
+                        h1{color:#4A0870;font-size:22px;margin:0 0 8px;}
+                        p{color:#5D506B;font-size:15px;margin:0 0 20px;}
+                        .btn{display:inline-block;background:#4A0870;color:#fff;text-decoration:none;font-weight:600;padding:12px 24px;border-radius:12px;}
+                      </style>
+                    </head>
+                    <body>
+                      <div class="card">
+                        <h1>Retornando ao BikeCare...</h1>
+                        <p>Autorização recebida! Se o aplicativo não abrir automaticamente, toque no botão abaixo.</p>
+                        <a class="btn" href="bikecare://strava-done">Voltar para o BikeCare</a>
+                      </div>
+                    </body>
+                    </html>
+                """.trimIndent()
+                val bodyBytes = html.toByteArray(StandardCharsets.UTF_8)
+                val writer = OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)
+                writer.write("HTTP/1.1 200 OK\r\n")
+                writer.write("Content-Type: text/html; charset=UTF-8\r\n")
+                writer.write("Content-Length: ${bodyBytes.size}\r\n")
+                writer.write("Connection: close\r\n\r\n")
+                writer.write(html)
+                writer.flush()
+                return params
+            }
         }
+        return emptyMap()
     }
 
     private companion object {
         const val TAG = "StravaOAuth"
-        const val CALLBACK_TIMEOUT_MS = 120_000
+        const val CALLBACK_TIMEOUT_MS = 180_000
         const val PLACEHOLDER_CLIENT_ID = "YOUR_STRAVA_CLIENT_ID"
         const val PLACEHOLDER_CLIENT_SECRET = "YOUR_STRAVA_CLIENT_SECRET"
     }

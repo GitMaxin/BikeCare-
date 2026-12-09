@@ -15,14 +15,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.CalendarToday
@@ -38,13 +34,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,9 +57,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.domain.Bike
-import com.example.domain.BikeComponent
 import com.example.domain.BikeType
-import com.example.domain.ComponentType
 import com.example.domain.Formatters
 import com.example.domain.MaintenanceRecord
 import com.example.domain.MediaStorageHelper
@@ -100,7 +92,6 @@ fun BikeFormSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var name by remember(editingBike) { mutableStateOf(editingBike?.name ?: "") }
     var brand by remember(editingBike) { mutableStateOf(editingBike?.brand ?: "") }
@@ -128,20 +119,7 @@ fun BikeFormSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color.White
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    AppFormBottomSheet(onDismiss = onDismiss) {
             Text(
                 text = if (editingBike == null) "Nova bicicleta" else "Editar bicicleta",
                 style = MaterialTheme.typography.titleLarge,
@@ -359,242 +337,6 @@ fun BikeFormSheet(
                     )
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ComponentFormSheet(
-    editingComponent: BikeComponent?,
-    currentBikeKm: Double,
-    onDismiss: () -> Unit,
-    onSave: (
-        componentType: ComponentType,
-        customName: String?,
-        installDate: String,
-        kmAtInstall: Double,
-        recommendedLifespan: Double,
-        customLifespan: Double?,
-        notes: String?
-    ) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isEditing = editingComponent != null
-
-    var selectedType by remember(editingComponent) {
-        mutableStateOf(editingComponent?.typeEnum ?: ComponentType.CHAIN)
-    }
-    var customName by remember(editingComponent) { mutableStateOf(editingComponent?.customName ?: "") }
-    var installDate by remember(editingComponent) {
-        mutableStateOf(editingComponent?.installDate?.takeIf { it.isNotBlank() } ?: Formatters.todayIsoDate())
-    }
-    var kmAtInstallText by remember(editingComponent, currentBikeKm) {
-        mutableStateOf(
-            (editingComponent?.kmAtInstall ?: currentBikeKm).toInt().toString()
-        )
-    }
-    var recommendedLifespanText by remember(editingComponent) {
-        mutableStateOf(
-            (editingComponent?.recommendedLifespan ?: ComponentType.CHAIN.defaultLifespanKm).toInt().toString()
-        )
-    }
-    var customLifespanText by remember(editingComponent) {
-        mutableStateOf(editingComponent?.customLifespan?.toInt()?.toString() ?: "")
-    }
-    var notes by remember(editingComponent) { mutableStateOf(editingComponent?.notes ?: "") }
-    var typeExpanded by remember { mutableStateOf(false) }
-    var showDatePicker by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    if (showDatePicker) {
-        IsoDatePickerDialog(
-            initialIsoDate = installDate,
-            onDateSelected = {
-                installDate = it
-                showDatePicker = false
-            },
-            onDismiss = { showDatePicker = false }
-        )
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color.White
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = if (isEditing) "Editar componente" else "Novo componente",
-                style = MaterialTheme.typography.titleLarge,
-                color = Slate900
-            )
-
-            if (!errorMsg.isNullOrBlank()) {
-                Text(text = errorMsg!!, color = CriticalRed, style = MaterialTheme.typography.bodySmall)
-            }
-
-            ExposedDropdownMenuBox(
-                expanded = typeExpanded,
-                onExpandedChange = { typeExpanded = it }
-            ) {
-                OutlinedTextField(
-                    value = selectedType.label,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Tipo *") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded) },
-                    modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                        .fillMaxWidth()
-                )
-                ExposedDropdownMenu(
-                    expanded = typeExpanded,
-                    onDismissRequest = { typeExpanded = false }
-                ) {
-                    ComponentType.entries.forEach { t ->
-                        DropdownMenuItem(
-                            text = { Text("${t.label} (${Formatters.formatKm(t.defaultLifespanKm)})") },
-                            onClick = {
-                                selectedType = t
-                                if (!isEditing) {
-                                    recommendedLifespanText = t.defaultLifespanKm.toInt().toString()
-                                }
-                                typeExpanded = false
-                            }
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = customName,
-                onValueChange = { customName = it },
-                label = { Text("Nome personalizado") },
-                placeholder = { Text("Ex: Pneu traseiro") },
-                supportingText = { Text("Deixe vazio para usar o nome do tipo") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = Formatters.formatDatePtBr(installDate),
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Data de instalação") },
-                    trailingIcon = {
-                        IconButton(onClick = { showDatePicker = true }) {
-                            Icon(Icons.Filled.CalendarToday, contentDescription = "Selecionar data")
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { showDatePicker = true }
-                )
-                OutlinedTextField(
-                    value = kmAtInstallText,
-                    onValueChange = { kmAtInstallText = it },
-                    label = { Text("KM na instalação") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = recommendedLifespanText,
-                    onValueChange = { recommendedLifespanText = it },
-                    label = { Text("Vida útil recomendada") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = customLifespanText,
-                    onValueChange = { customLifespanText = it },
-                    label = { Text("Vida útil personalizada") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            OutlinedTextField(
-                value = notes,
-                onValueChange = { notes = it },
-                label = { Text("Observações") },
-                placeholder = { Text("Notas sobre o componente...") },
-                minLines = 2,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Slate200)
-                ) {
-                    Text("Cancelar", color = Slate500)
-                }
-                Button(
-                    onClick = {
-                        val kmInstall = kmAtInstallText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
-                        val recLife = recommendedLifespanText.trim().replace(',', '.').toDoubleOrNull()
-                            ?: selectedType.defaultLifespanKm
-                        val custLife = customLifespanText.trim().replace(',', '.').takeIf { it.isNotEmpty() }?.toDoubleOrNull()
-                        if (kmInstall < 0.0 || recLife < 0.0 || (custLife != null && custLife <= 0.0)) {
-                            errorMsg = "Verifique os valores de quilometragem e vida útil."
-                            return@Button
-                        }
-                        onSave(
-                            selectedType,
-                            customName.trim().takeIf { it.isNotEmpty() },
-                            installDate,
-                            kmInstall,
-                            recLife,
-                            custLife,
-                            notes.trim().takeIf { it.isNotEmpty() }
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("save_component_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Emerald600)
-                ) {
-                    Text(
-                        text = if (isEditing) "Salvar" else "Adicionar",
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -618,7 +360,6 @@ fun MaintenanceFormSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val initialBike = remember(bikes, editingRecord, preselectedBikeId) {
         val targetId = editingRecord?.bikeId ?: preselectedBikeId
@@ -668,20 +409,7 @@ fun MaintenanceFormSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color.White
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    AppFormBottomSheet(onDismiss = onDismiss) {
             Text(
                 text = if (editingRecord == null) "Nova manutenção" else "Editar registro",
                 style = MaterialTheme.typography.titleLarge,
@@ -899,7 +627,6 @@ fun MaintenanceFormSheet(
                     )
                 }
             }
-        }
     }
 }
 

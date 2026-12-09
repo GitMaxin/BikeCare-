@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
     <string name="firestore_database_id" translatable="false">ai-studio-android-bikecare-4503b40b-7655-4ca5-93fd-1fa3e98545ec</string>
+    <string name="recaptcha_site_key" translatable="false">6LcYn0IuAAAAAAPhS8Qkvq5wdLIKihKCN1aFOLXk</string>
 </resources>

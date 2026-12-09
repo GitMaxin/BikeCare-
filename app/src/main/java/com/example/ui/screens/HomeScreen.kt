@@ -26,7 +26,9 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.DirectionsRun
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,11 +98,13 @@ fun HomeScreen(
     stravaSession: StravaSession,
     isStravaConfigured: Boolean,
     isStravaBusy: Boolean,
+    hasNotificationPermission: Boolean,
     onSelectBike: (String) -> Unit,
     onAddFirstBike: () -> Unit,
     onManageBike: (String) -> Unit,
     onStravaClicked: () -> Unit,
     onStravaQuickSyncClicked: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
     onSignOut: () -> Unit
 ) {
     var showSignOutConfirm by remember { mutableStateOf(false) }
@@ -156,17 +160,46 @@ fun HomeScreen(
                         color = Slate900
                     )
                 }
-                IconButton(
-                    onClick = { showSignOutConfirm = true },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("sign_out_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = "Sair da conta",
-                        tint = Slate500
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenNotificationSettings,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("notification_settings_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (hasNotificationPermission) {
+                                    Icons.Outlined.Notifications
+                                } else {
+                                    Icons.Filled.Notifications
+                                },
+                                contentDescription = "Configurar notificações",
+                                tint = if (hasNotificationPermission) Slate500 else WarningAmber700
+                            )
+                            if (!hasNotificationPermission) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(WarningAmber)
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { showSignOutConfirm = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Sair da conta",
+                            tint = Slate500
+                        )
+                    }
                 }
             }
         }
@@ -213,9 +246,11 @@ fun HomeScreen(
                     val allComponents = (componentsState as? UiState.Success)?.data ?: emptyList()
                     val bikeComponents = allComponents.filter { it.bikeId == activeBike.id }
                     val bikeHealth = BikeCareCalculations.bikeHealthPercent(activeBike.totalKm, bikeComponents)
-                    val alertComponents = bikeComponents.filter {
-                        BikeCareCalculations.componentHealthPercent(activeBike.totalKm, it) < 50
-                    }
+                    val alertComponents = bikeComponents
+                        .filter {
+                            BikeCareCalculations.componentHealthPercent(activeBike.totalKm, it) <= BikeCareCalculations.WARNING_THRESHOLD_PERCENT
+                        }
+                        .sortedBy { BikeCareCalculations.componentHealthPercent(activeBike.totalKm, it) }
 
                     // 1. Strava integration card
                     item {
@@ -297,7 +332,7 @@ fun HomeScreen(
                         )
                     }
 
-                    // 4. Alert card if any component < 50%
+                    // 4. Alert card if any component <= 20% remaining health
                     if (alertComponents.isNotEmpty()) {
                         item {
                             AttentionAlertCard(
@@ -701,6 +736,7 @@ private fun AttentionAlertCard(
             }
             alertComponents.forEach { comp ->
                 val health = BikeCareCalculations.componentHealthPercent(bikeTotalKm, comp)
+                val isCritical = health <= BikeCareCalculations.CRITICAL_THRESHOLD_PERCENT
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -714,7 +750,7 @@ private fun AttentionAlertCard(
                         text = "$health%",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
-                        color = WarningAmber700
+                        color = if (isCritical) CriticalRed else WarningAmber700
                     )
                 }
             }

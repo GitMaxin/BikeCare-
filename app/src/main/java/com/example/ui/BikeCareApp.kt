@@ -50,7 +50,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -68,12 +71,17 @@ import com.example.auth.signOutUser
 import com.example.data.BikeCareRepository
 import com.example.domain.Bike
 import com.example.domain.BikeComponent
+import com.example.domain.ComponentType
 import com.example.domain.MaintenanceRecord
+import com.example.notifications.BackgroundWorkScheduler
+import com.example.notifications.BikeCareNotifier
+import com.example.notifications.NotificationPreferencesStore
 import com.example.strava.StravaOAuthManager
 import com.example.strava.StravaTokenStore
 import com.example.ui.components.BikeFormSheet
 import com.example.ui.components.ComponentFormSheet
 import com.example.ui.components.MaintenanceFormSheet
+import com.example.ui.components.NotificationSettingsSheet
 import com.example.ui.components.StravaSetupGuideSheet
 import com.example.ui.components.StravaSyncAndLinkSheet
 import com.example.ui.screens.BikeDetailScreen
@@ -115,7 +123,10 @@ private enum class BottomTab(
 }
 
 @Composable
-fun BikeCareApp() {
+fun BikeCareApp(
+    targetBikeIdFromNotification: String? = null,
+    onConsumedNotificationTarget: () -> Unit = {}
+) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
@@ -127,13 +138,24 @@ fun BikeCareApp() {
     if (user == null) {
         AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
     } else {
-        key(user.uid) { AuthenticatedBikeCareShell(currentUserId = user.uid) }
+        key(user.uid) {
+            AuthenticatedBikeCareShell(
+                currentUserId = user.uid,
+                targetBikeIdFromNotification = targetBikeIdFromNotification,
+                onConsumedNotificationTarget = onConsumedNotificationTarget
+            )
+        }
     }
 }
 
 @Composable
-private fun AuthenticatedBikeCareShell(currentUserId: String) {
+private fun AuthenticatedBikeCareShell(
+    currentUserId: String,
+    targetBikeIdFromNotification: String?,
+    onConsumedNotificationTarget: () -> Unit
+) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -145,7 +167,14 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                 val tokenStore = StravaTokenStore(app)
                 val stravaOAuth = StravaOAuthManager(app, tokenStore)
-                BikeCareViewModel(BikeCareRepository(db), stravaOAuth, tokenStore, currentUserId)
+                BikeCareViewModel(
+                    appContext = app,
+                    repository = BikeCareRepository(db),
+                    stravaOAuthManager = stravaOAuth,
+                    stravaTokenStore = tokenStore,
+                    notificationPrefsStore = NotificationPreferencesStore(app),
+                    currentUserId = currentUserId
+                )
             }
         }
     )
@@ -160,6 +189,8 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
     val isStravaBusy by viewModel.isStravaBusy.collectAsStateWithLifecycle()
     val showStravaSetupSheet by viewModel.showStravaSetupSheet.collectAsStateWithLifecycle()
     val showStravaLinkSheet by viewModel.showStravaLinkSheet.collectAsStateWithLifecycle()
+    val aiEstimateState by viewModel.aiEstimateState.collectAsStateWithLifecycle()
+    val notificationPreferences by viewModel.notificationPreferences.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) {
@@ -177,61 +208,47 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
     var editingComponent by remember { mutableStateOf<BikeComponent?>(null) }
     var showMaintenanceSheet by remember { mutableStateOf(false) }
     var editingMaintenance by remember { mutableStateOf<MaintenanceRecord?>(null) }
+    var showNotificationSettingsSheet by remember { mutableStateOf(false) }
+    var hasNotificationPermission by remember {
+        mutableStateOf(BikeCareNotifier.hasSystemPermission(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = BikeCareNotifier.hasSystemPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(showNotificationSettingsSheet) {
+        hasNotificationPermission = BikeCareNotifier.hasSystemPermission(context)
+    }
 
     val bikesList = (bikesState as? UiState.Success)?.data ?: emptyList()
+    val componentsList = (componentsState as? UiState.Success)?.data ?: emptyList()
+    val sealantCount = componentsList.count { it.typeEnum == ComponentType.SEALANT }
 
-    if (showBikeSheet) {
-        BikeFormSheet(
-            editingBike = editingBike,
-            onDismiss = { showBikeSheet = false; editingBike = null },
-            onSave = { name, brand, model, year, weight, type, photoUrl, totalKm ->
-                viewModel.saveBike(editingBike?.id, name, brand, model, year, weight, type, photoUrl, totalKm) { ok ->
-                    if (ok) {
-                        showBikeSheet = false
-                        editingBike = null
-                    }
-                }
+    LaunchedEffect(targetBikeIdFromNotification, bikesState) {
+        val targetId = targetBikeIdFromNotification ?: return@LaunchedEffect
+        val successBikes = (bikesState as? UiState.Success)?.data ?: return@LaunchedEffect
+        if (successBikes.any { it.id == targetId }) {
+            viewModel.selectHomeBike(targetId)
+            navController.navigate(Routes.bikeDetail(targetId)) {
+                launchSingleTop = true
             }
-        )
+        }
+        onConsumedNotificationTarget()
     }
 
-    if (showComponentSheet && componentSheetBike != null) {
-        val targetBike = componentSheetBike!!
-        ComponentFormSheet(
-            editingComponent = editingComponent,
-            currentBikeKm = targetBike.totalKm,
-            onDismiss = { showComponentSheet = false; componentSheetBike = null; editingComponent = null },
-            onSave = { type, customName, installDate, kmAtInstall, recLife, customLife, notes ->
-                viewModel.saveComponent(
-                    editingComponent?.id, targetBike.id, type, customName, installDate, kmAtInstall, recLife, customLife, notes
-                ) { ok ->
-                    if (ok) {
-                        showComponentSheet = false
-                        componentSheetBike = null
-                        editingComponent = null
-                    }
-                }
-            }
-        )
-    }
-
-    if (showMaintenanceSheet) {
-        MaintenanceFormSheet(
-            bikes = bikesList,
-            editingRecord = editingMaintenance,
-            preselectedBikeId = maintenanceFilterBikeId,
-            onDismiss = { showMaintenanceSheet = false; editingMaintenance = null },
-            onSave = { bikeId, bikeName, date, desc, cost, workshop, invoiceUrl, notes ->
-                viewModel.saveMaintenanceRecord(
-                    editingMaintenance?.id, bikeId, bikeName, date, desc, cost, workshop, invoiceUrl, notes
-                ) { ok ->
-                    if (ok) {
-                        showMaintenanceSheet = false
-                        editingMaintenance = null
-                    }
-                }
-            }
-        )
+    fun navigateToTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
     }
 
     if (showStravaSetupSheet) {
@@ -253,15 +270,8 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
         )
     }
 
-    fun navigateToTab(route: String) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
-
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
@@ -338,6 +348,7 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
                                     stravaSession = stravaSession,
                                     isStravaConfigured = viewModel.isStravaConfigured,
                                     isStravaBusy = isStravaBusy,
+                                    hasNotificationPermission = hasNotificationPermission,
                                     onSelectBike = { viewModel.selectHomeBike(it) },
                                     onAddFirstBike = { editingBike = null; showBikeSheet = true },
                                     onManageBike = { navController.navigate(Routes.bikeDetail(it)) },
@@ -351,7 +362,11 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
                                         }
                                     },
                                     onStravaQuickSyncClicked = { viewModel.syncStravaBikes() },
-                                    onSignOut = { signOutUser(credentialManager, scope) }
+                                    onOpenNotificationSettings = { showNotificationSettingsSheet = true },
+                                    onSignOut = {
+                                        BackgroundWorkScheduler.cancelAll(context)
+                                        signOutUser(credentialManager, scope)
+                                    }
                                 )
                             }
 
@@ -379,10 +394,15 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
                                     onEditBike = { editingBike = it; showBikeSheet = true },
                                     onSaveMileage = { id, newKm -> viewModel.updateBikeMileage(id, newKm) },
                                     onAddComponent = { bike ->
+                                        viewModel.clearAiEstimate()
                                         componentSheetBike = bike; editingComponent = null; showComponentSheet = true
                                     },
                                     onEditComponent = { bike, comp ->
+                                        viewModel.clearAiEstimate()
                                         componentSheetBike = bike; editingComponent = comp; showComponentSheet = true
+                                    },
+                                    onReplaceComponent = { bike, comp, calibratedKm ->
+                                        viewModel.replaceComponent(comp, bike.totalKm, calibratedKm)
                                     },
                                     onDeleteComponent = { viewModel.deleteComponent(it.id) },
                                     onOpenMaintenanceHistory = { id ->
@@ -418,6 +438,90 @@ private fun AuthenticatedBikeCareShell(currentUserId: String) {
                     }
                 }
             }
+        }
+        }
+
+        if (showBikeSheet) {
+            BikeFormSheet(
+                editingBike = editingBike,
+                onDismiss = { showBikeSheet = false; editingBike = null },
+                onSave = { name, brand, model, year, weight, type, photoUrl, totalKm ->
+                    viewModel.saveBike(editingBike?.id, name, brand, model, year, weight, type, photoUrl, totalKm) { ok ->
+                        if (ok) {
+                            showBikeSheet = false
+                            editingBike = null
+                        }
+                    }
+                }
+            )
+        }
+
+        if (showComponentSheet && componentSheetBike != null) {
+            val targetBike = componentSheetBike!!
+            ComponentFormSheet(
+                bike = targetBike,
+                editingComponent = editingComponent,
+                aiEstimateState = aiEstimateState,
+                onEstimateWithAi = { type, modelName, profile ->
+                    viewModel.estimateComponentLifespan(targetBike, type, modelName, profile)
+                },
+                onClearAiEstimate = { viewModel.clearAiEstimate() },
+                onDismiss = {
+                    viewModel.clearAiEstimate()
+                    showComponentSheet = false
+                    componentSheetBike = null
+                    editingComponent = null
+                },
+                onSave = { type, customName, installDate, kmAtInstall, recLife, customLife, notes ->
+                    viewModel.saveComponent(
+                        editingComponent?.id, targetBike.id, type, customName, installDate, kmAtInstall, recLife, customLife, notes
+                    ) { ok ->
+                        if (ok) {
+                            showComponentSheet = false
+                            componentSheetBike = null
+                            editingComponent = null
+                        }
+                    }
+                }
+            )
+        }
+
+        if (showMaintenanceSheet) {
+            MaintenanceFormSheet(
+                bikes = bikesList,
+                editingRecord = editingMaintenance,
+                preselectedBikeId = maintenanceFilterBikeId,
+                onDismiss = { showMaintenanceSheet = false; editingMaintenance = null },
+                onSave = { bikeId, bikeName, date, desc, cost, workshop, invoiceUrl, notes ->
+                    viewModel.saveMaintenanceRecord(
+                        editingMaintenance?.id, bikeId, bikeName, date, desc, cost, workshop, invoiceUrl, notes
+                    ) { ok ->
+                        if (ok) {
+                            showMaintenanceSheet = false
+                            editingMaintenance = null
+                        }
+                    }
+                }
+            )
+        }
+
+        if (showNotificationSettingsSheet) {
+            NotificationSettingsSheet(
+                preferences = notificationPreferences,
+                isStravaConnected = viewModel.isStravaConfigured && stravaSession.isConnected,
+                sealantCount = sealantCount,
+                onToggleWearAlerts = { viewModel.setWearAlertsEnabled(it) },
+                onToggleStravaBackgroundSync = { viewModel.setStravaBackgroundSyncEnabled(it) },
+                onToggleStravaSyncNotify = { viewModel.setStravaSyncNotificationsEnabled(it) },
+                onToggleSealantReminder = { viewModel.setSealantReminderEnabled(it) },
+                onSelectSealantIntervalDays = { viewModel.setSealantIntervalDays(it) },
+                onSendTestNotification = { viewModel.sendTestNotification() },
+                onPermissionMessage = { msg -> viewModel.showMessage(msg) },
+                onDismiss = {
+                    hasNotificationPermission = BikeCareNotifier.hasSystemPermission(context)
+                    showNotificationSettingsSheet = false
+                }
+            )
         }
     }
 }
