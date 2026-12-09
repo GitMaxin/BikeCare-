@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "Bike": {
+      "title": "Bike",
+      "description": "A bicycle owned by the authenticated user with cumulative mileage tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the bicycle."
+        },
+        "brand": {
+          "type": "string",
+          "description": "Optional bicycle brand."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional bicycle model."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Optional model year."
+        },
+        "weight": {
+          "type": "number",
+          "description": "Optional weight in kilograms."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["road", "mtb", "gravel", "urban"],
+          "description": "Bicycle riding category."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional local URI or image URL for the bicycle."
+        },
+        "totalKm": {
+          "type": "number",
+          "description": "Total accumulated mileage in kilometers."
+        },
+        "stravaGearId": {
+          "type": "string",
+          "description": "Optional linked Strava gear ID for automatic mileage synchronization."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "type", "totalKm", "createdAt", "updatedAt"]
+    },
+    "BikeComponent": {
+      "title": "BikeComponent",
+      "description": "A wearable bicycle component linked to a specific bike for wear and health tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "bikeId": {
+          "type": "string",
+          "description": "Document ID of the parent Bike."
+        },
+        "componentType": {
+          "type": "string",
+          "enum": [
+            "chain",
+            "cassette",
+            "chainrings",
+            "brake_pads",
+            "discs",
+            "tires",
+            "sealant",
+            "bearings",
+            "other"
+          ],
+          "description": "Component category."
+        },
+        "customName": {
+          "type": "string",
+          "description": "Optional custom display name."
+        },
+        "installDate": {
+          "type": "string",
+          "description": "Installation date in YYYY-MM-DD format."
+        },
+        "kmAtInstall": {
+          "type": "number",
+          "description": "Bike odometer km at installation."
+        },
+        "recommendedLifespan": {
+          "type": "number",
+          "description": "Recommended lifespan in kilometers."
+        },
+        "customLifespan": {
+          "type": "number",
+          "description": "Optional user-defined lifespan override in kilometers."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional notes about the component."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "bikeId",
+        "componentType",
+        "installDate",
+        "kmAtInstall",
+        "recommendedLifespan",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MaintenanceRecord": {
+      "title": "MaintenanceRecord",
+      "description": "A maintenance service and expense log associated with a user's bicycle.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "bikeId": {
+          "type": "string",
+          "description": "Document ID of the related Bike."
+        },
+        "bikeName": {
+          "type": "string",
+          "description": "Denormalized name of the bicycle for fast display and expense grouping."
+        },
+        "date": {
+          "type": "string",
+          "description": "Service date in YYYY-MM-DD format."
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of the maintenance performed."
+        },
+        "cost": {
+          "type": "number",
+          "description": "Cost of maintenance in BRL."
+        },
+        "workshop": {
+          "type": "string",
+          "description": "Optional workshop or mechanic name."
+        },
+        "invoicePhotoUrl": {
+          "type": "string",
+          "description": "Optional local URI or image URL of the invoice."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional service notes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "bikeId",
+        "bikeName",
+        "date",
+        "description",
+        "cost",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/bikes/{bikeId}": {
+      "schema": {
+        "$ref": "#/entities/Bike"
+      },
+      "description": "User-owned bicycle documents."
+    },
+    "/users/{userId}/components/{componentId}": {
+      "schema": {
+        "$ref": "#/entities/BikeComponent"
+      },
+      "description": "User-owned bicycle component wear records."
+    },
+    "/users/{userId}/maintenance/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/MaintenanceRecord"
+      },
+      "description": "User-owned maintenance and expense records."
+    }
+  }
+}

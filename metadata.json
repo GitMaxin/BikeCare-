@@ -1,0 +1,6 @@
+{
+  "name": "BikeCare",
+  "description": "Monitoramento de desgaste de componentes, manutenções preventivas e gastos da sua bicicleta.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

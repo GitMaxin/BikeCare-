@@ -1,0 +1,544 @@
+Vou ler todo o código-fonte para extrair fórmulas, textos e fluxos exatos antes de escrever a especificação.
+
+Faltam os textos de recuperação de senha. Vou lê-los para não omitir nenhuma copy.
+
+Especificação completa extraída do código-fonte real do app. Segue o documento de recriação para Android nativo.
+
+---
+
+# BikeCare — Especificação Técnica e Funcional
+
+## 1. Visão Geral e Nome do App
+
+| Item | Definição |
+|---|---|
+| **Nome** | BikeCare |
+| **Propósito** | Monitorar o desgaste de componentes da bicicleta, calcular a "saúde" de cada peça com base na quilometragem, registrar manutenções preventivas e acompanhar os gastos com o bike. |
+| **Público-alvo** | Ciclistas (estrada, MTB, gravel, urbano) que fazem manutenção preventiva e querem controlar custos e troca de peças. |
+| **Plataforma atual** | Web app mobile-first (React + Vite), layout de largura fixa de 448 px centralizado, com barra inferior de navegação. |
+
+---
+
+## 2. Identidade Visual e Design
+
+### Paleta de cores (hex exatos usados na interface)
+
+**Cor de destaque (primária):**
+- `#10B981` — emerald-500 (token `--primary`, cor de marca, barras de saúde, botões)
+- `#059669` — emerald-600 (botões primários, botões "+", estado ativo da nav)
+- `#047857` — emerald-700 (hover dos botões)
+- `#ECFDF5` — emerald-50 (fundo de chips/badges)
+- `#D1FAE5` — emerald-100 (borda do spinner)
+
+### Neutros (Slate)
+
+| Token | Hex | Uso |
+|---|---|---|
+| slate-50 | `#F8FAFC` | Fundo geral da tela (fora do container) |
+| slate-100 | `#F1F5F9` | Fundo de cards vazios, trilhas de barra, bordas sutis |
+| slate-200 | `#E2E8F0` | — |
+| slate-300 | `#CBD5E1` | Ícones desabilitados / placeholders |
+| slate-400 | `#94A3B8` | Texto secundário, labels, "saúde", metadados |
+| slate-500 | `#64748B` | Texto de corpo secundário |
+| slate-600 | `#475569` | Ícones neutros |
+| slate-700 | `#334155` | Fundo de imagem sem foto |
+| slate-800 | `#1E293B` | Gradiente de cards escuros |
+| slate-900 | `#0F172A` | Títulos, texto principal, gradiente de cards escuros |
+| white | `#FFFFFF` | Fundo do container principal, cards |
+
+### Cores de status (saúde)
+
+| Status | Hex | Faixa |
+|---|---|---|
+| **Bom** (good) | `#10B981` | ≥ 75% |
+| **Atenção** (warning) | `#F59E0B` | 40% a 74% |
+| **Crítico** | `#EF4444` | < 40% |
+
+### Cores do gráfico de pizza (Gastos por bike, em ordem)
+`#10B981`, `#3B82F6`, `#F59E0B`, `#EF4444`, `#8B5CF6`, `#EC4899`, `#14B8A6`
+
+### Tokens semânticos do tema (base shadcn)
+
+| Token | Valor | Hex aprox. |
+|---|---|---|
+| `--primary` | `160 84% 39%` | `#10B981` |
+| `--primary-foreground` | `0 0% 100%` | `#FFFFFF` |
+| `--background` | `0 0% 100%` | `#FFFFFF` |
+| `--foreground` | `0 0% 3.9%` | `#0A0A0A` |
+| `--muted` | `0 0% 96.1%` | `#F5F5F5` |
+| `--muted-foreground` | `0 0% 45.1%` | `#737373` |
+| `--border` | `0 0% 89.8%` | `#E5E5E5` |
+| `--destructive` | `0 84.2% 60.2%` | `#EF4444` |
+| `--radius` | `0.5rem` | 8 px |
+
+**Cores dos gráficos (rosca "Por bicicleta"):** `#10B981`, `#3B82F6`, `#F59E0B`, `#EF4444`, `#8B5CF6`, `#EC4899`, `#14B8A6` (repetidas ciclicamente).
+
+### Estilo visual
+
+- **Tema:** claro apenas (tokens de dark mode existem no CSS mas o app não os usa — superfícies são sempre claras).
+- **Arredondamento:**
+  - Cards grandes / header da bike: `rounded-3xl` = **24 px**
+  - Cards padrão: `rounded-2xl` = **16 px**
+  - Botões de ação e ícones quadrados: `rounded-xl` = **12 px**
+  - Chips/filtros e pílulas: `rounded-full`
+  - Inputs/selects: `rounded-md` = **6 px**
+- **Sombras:** sutis (`shadow-sm`, `shadow-md` no hover). Cards escuros com `shadow-lg` colorido.
+- **Ícones:** Lucide (stroke arredondado, largura 2; 2,5 no item ativo da nav). Tamanhos 22 px na nav, 24 px nos cabeçalhos, 14–16 px nas ações.
+- **Tipografia:** fonte do sistema (`ui-sans-serif, system-ui, sans-serif`) — no Android, usar **Roboto** como equivalente nativo.
+  - Título de tela: 24 px bold (text-2xl)
+  - Título de seção: 16 px semibold (text-base)
+  - Corpo: 14 px (text-sm)
+  - Secundário/metadados: 12 px (text-xs)
+  - Micro-labels: 10 px, 9 px
+- **Layout:** container branco de largura máx. 448 px, centralizado, `padding` horizontal 20 px, `padding-top` 28 px, `padding-bottom` 112 px (espaço da navbar). Fundo externo slate-50.
+- **Barra de navegação:** fixa no rodapé, translúcida (`bg-white/90` + blur), altura 64 px, borda superior slate-100.
+
+---
+
+## 3. Mapa de Navegação e Telas
+
+### Menu principal
+**Barra inferior fixa** com 4 abas (largura máx. 448 px, centralizada):
+
+| # | Rota | Label | Ícone Lucide |
+|---|---|---|---|
+| 1 | `/` | **Início** | `home` |
+| 2 | `/bikes` | **Bikes** | `bike` |
+| 3 | `/maintenance` | **Manutenção** | `wrench` |
+| 4 | `/expenses` | **Gastos** | `wallet` |
+
+Aba ativa: cor `#059669` (emerald-600), ícone com stroke 2,5. Inativa: `#94A3B8`, stroke 2. Sem menu lateral, sem abas superiores. A navegação inferior aparece **somente** nas telas autenticadas (as telas de login/cadastro/recuperação usam layout próprio, centralizado e sem nav).
+
+### Mapa de rotas
+
+| Rota | Tela | Protegida |
+|---|---|---|
+| `/login` | Login | Não |
+| `/register` | Cadastro (+ etapa OTP) | Não |
+| `/forgot-password` | Recuperar senha | Não |
+| `/reset-password?token=` | Nova senha | Não |
+| `/` | Início (dashboard) | Sim |
+| `/bikes` | Minhas Bikes | Sim |
+| `/bikes/:id` | Detalhe da bike | Sim |
+| `/maintenance` | Manutenção | Sim |
+| `/expenses` | Gastos | Sim |
+| `*` | Página não encontrada | Não |
+
+> Existe ainda um arquivo de tela de MFA no projeto, **não registrado em rota** — MFA não está ativo no app. Pode ser ignorado na recriação.
+
+---
+
+### TELA 1 — Login (`/login`)
+
+**Layout:** `AuthLayout` centralizado verticalmente, fundo branco, coluna de 448 px. Ícone circular (56 px, fundo emerald, ícone `log-in` branco) + título grande.
+
+- **Cabeçalho:** ícone `log-in`; título **"Bem-vindo de volta"**; subtítulo **"Acesse sua conta"**.
+- **Card** (branco, borda, radius 16 px, padding 32 px) contendo:
+  1. Botão outline largura total (altura 48 px): ícone Google + **"Entrar com Google"**.
+  2. Divisor com texto **"ou"**.
+  3. (se erro) Caixa vermelha clara com a mensagem de erro.
+  4. Formulário:
+     - Label **"E-mail"** + input com ícone `mail` à esquerda, placeholder `you@example.com`, teclado de e-mail, autofocus.
+     - Label **"Senha"** com link **"Esqueceu a senha?"** à direita → vai para `/forgot-password`. Input com ícone `lock`, placeholder `••••••••`.
+     - Botão primário emerald largura total (48 px): **"Entrar"** / enquanto carrega **"Entrando..."** com spinner.
+- **Rodapé:** **"Não tem conta? Criar conta"** → `/register`.
+
+**Ações:** login por e-mail/senha (redireciona para `/` em sucesso; erro exibe "E-mail ou senha inválidos"). Login Google redireciona para `/`.
+
+---
+
+### TELA 2 — Cadastro (`/register`)
+
+**Etapa A — Formulário**
+- Cabeçalho: ícone `user-plus`; título **"Crie sua conta"**; subtítulo **"Cadastre-se para começar"**.
+- Botão **"Entrar com Google"** + divisor **"ou"**.
+- Campos: **"E-mail"**, **"Senha"**, **"Confirmar senha"** (todos com ícone, placeholders `you@example.com` / `••••••••`).
+- Validação: se senhas diferentes → erro **"As senhas não coincidem"** (sem chamar servidor).
+- Botão **"Criar conta"** / **"Criando conta..."**.
+- Rodapé: **"Já tem conta? Entrar"** → `/login`.
+
+**Etapa B — Verificação OTP (após cadastro)**
+- Cabeçalho: ícone `mail`; título **"Verifique seu e-mail"**; subtítulo **"Enviamos um código para {email}"**.
+- Campo OTP de **6 dígitos** (6 caixas), autofocus, autocomplete de código único.
+- Botão **"Verificar"** / **"Verificando..."** (desabilitado até 6 dígitos).
+- Texto **"Não recebeu o código? Reenviar"** (toast: título **"Código enviado"**, descrição **"Verifique seu e-mail para o novo código."**).
+- Sucesso: guarda token e redireciona para `/`.
+
+---
+
+### TELA 3 — Recuperar senha (`/forgot-password`)
+
+- Cabeçalho: ícone `mail`; título **"Recuperar senha"**; subtítulo **"Enviaremos um link para redefini-la"**.
+- Campo **"Endereço de e-mail"**; botão **"Enviar link"** / **"Enviando..."**.
+- **Sempre** mostra sucesso (mesmo se e-mail não existir): **"Se existir uma conta com esse e-mail, você receberá um link de redefinição em breve."**
+- Rodapé: **"← Voltar para login"**.
+
+---
+
+### TELA 4 — Nova senha (`/reset-password?token=`)
+
+- **Sem token:** ícone `alert-triangle`; título **"Link inválido"**; subtítulo **"Este link de redefinição está ausente ou é inválido"**; texto **"O link usado parece estar incompleto. Solicite um novo e-mail de redefinição de senha."**; rodapé **"Solicitar novo link"** → `/forgot-password`.
+- **Com token:** ícone `lock`; título **"Nova senha"**; subtítulo **"Digite sua nova senha abaixo"**; campos **"Nova senha"** e **"Confirmar senha"**; validação de coincidência (**"As senhas não coincidem"**); botão **"Redefinir senha"** / **"Redefinindo..."**; sucesso → `/login`.
+
+---
+
+### TELA 5 — Início / Dashboard (`/`)
+
+**Cabeçalho:** micro-label **"BIKECARE"** (10–12 px, slate-400, tracking largo) e título **"Olá! 👋"** (24 px bold).
+
+**Estado vazio (nenhuma bike):**
+- Ícone `bike` em bloco 80×80 emerald-50 arredondado.
+- Título **"Bem-vindo ao BikeCare"**.
+- Texto **"Cadastre sua primeira bicicleta para acompanhar a saúde dos componentes e manutenções."**
+- Botão emerald **"Adicionar bicicleta"** → `/bikes`.
+
+**Com bikes:**
+1. **Card "Conectar com Strava"** (placeholder): fundo laranja claro, ícone `activity` branco em bloco laranja `#FC4C02`; texto **"Conectar com Strava"** + **"Sincronize sua quilometragem automaticamente"**; badge **"Em breve"** (laranja). *Não é funcional.*
+2. **Seletor de bikes** (só aparece se houver mais de 1): chips horizontais roláveis; chip ativo emerald sólido, inativo slate-100; mostra miniatura da foto (20 px redonda) + nome.
+3. **Card de saúde** (gradiente slate-900 → slate-800, radius 24 px, texto branco):
+   - Topo: **"Saúde da Bike"** (esquerda) e nome da bike (direita).
+   - **Anel de saúde** (130 px, espessura 10) com `%` grande e label **"Geral"**.
+   - À direita, três métricas: **"Quilometragem"** (km formatado), **"Componentes"** ("{n} ativos"), **"Tipo"** (label do tipo).
+4. **Alerta** (se algum componente < 50%): card âmbar, ícone `alert-triangle`, título **"Atenção necessária"**, lista de componentes com sua % em âmbar.
+5. **Seção "Componentes"** com link **"Gerenciar ›"** → `/bikes/{id}`.
+   - Vazio: card slate-50 clicável → **"Nenhum componente cadastrado"** + **"Adicione componentes para calcular a saúde"**.
+   - Lista: por componente → nome, % colorida, barra de progresso horizontal (altura 8 px), rodapé `{uso} / {vida útil}` e `{restante} restante`.
+   - *(Observação: nesta tela os componentes **não** são ordenados; aparecem na ordem de retorno da API.)*
+
+**Ações:** trocar bike selecionada (recarrega componentes); navegar para gerenciar.
+
+---
+
+### TELA 6 — Minhas Bikes (`/bikes`)
+
+- **Cabeçalho:** título **"Minhas Bikes"**, subtítulo **"{n} bicicleta(s)"** (singular/plural dinâmico). Botão quadrado emerald (40 px) com `plus` → abre modal de nova bike.
+- **Estado vazio:** bloco 64×64 slate-100 com ícone `bike`; texto **"Nenhuma bicicleta cadastrada"**; botão **"+ Adicionar bicicleta"**.
+- **Lista de cards** (branco, borda slate-100, radius 16 px, hover com sombra):
+  - Miniatura 96×96 (foto ou ícone `bike`).
+  - Nome (negrito, truncado); subtítulo `{marca} {modelo}` ou **"—"**.
+  - Chip do tipo (emerald-50 / emerald-700) + quilometragem.
+  - Coluna direita: **% de saúde** colorida + label **"saúde"** (9 px).
+  - Botões flutuantes no canto superior direito: **lápis** (editar) e **lixeira** (excluir, vermelho).
+  - Toque no card → `/bikes/{id}`.
+- **Excluir:** confirmação nativa **"Excluir {nome}?"**.
+
+---
+
+### TELA 7 — Detalhe da Bike (`/bikes/:id`)
+
+- **Botão voltar:** **"‹ Bikes"** → `/bikes`.
+- **Header da bike** (gradiente slate-900 → slate-800, radius 24 px):
+  - Imagem de capa 160 px de altura (foto ou ícone `bike` grande); botão **lápis** flutuante (fundo preto translúcido) → abre modal de edição.
+  - Nome (20 px bold); subtítulo `{marca} · {modelo}` ou **"Sem marca"**.
+  - Chip do tipo (emerald translúcido) + ano (se houver) + peso `"{x} kg"` (se houver).
+- **Grade de 2 cards**:
+  - **Quilometragem**: mostra km; botão lápis entra em modo de edição inline (input numérico com sublinhado emerald + **✓** salvar e **✕** cancelar). Salva via `update`.
+  - **Anel de saúde** (80 px, espessura 7) com `%`.
+- **Seção "Componentes"** com botão **"+ Adicionar"**:
+  - **Vazio:** card slate-50 **"Nenhum componente cadastrado"** + link **"Adicionar primeiro componente"**.
+  - **Lista ordenada do pior para o melhor** (health ascendente):
+    - Nome + **"Instalado em {data pt-BR}"** (se houver).
+    - % colorida + botões **lápis** / **lixeira**.
+    - Barra de progresso; `{uso} / {vida útil}` e `{restante} restante`.
+    - Notas em itálico (se houver).
+  - Excluir componente: confirma **"Excluir {nome}?"**.
+- **Card "Histórico de manutenção"** → `/maintenance`.
+- **Bicicleta não encontrada** (idando inexistente): **"Bicicleta não encontrada"** + link **"Voltar para bikes"**.
+
+**Edição de km inline:** cartão "Quilometragem" com lápis → vira input numérico com botões `check` (salvar) e `x` (cancelar). Aceita apenas ≥ 0.
+
+---
+
+### TELA 9 — Manutenção (`/maintenance`)
+
+- **Cabeçalho:** título **"Manutenção"**, subtítulo **"{n} registro(s)"** (contagem já filtrada). Botão **+** → modal nova manutenção.
+- **Filtros** (chips horizontais roláveis): **"Todas"** + um chip por bike (nome). Ativo emerald sólido.
+- **Estado vazio:** ícone `receipt`; **"Nenhum registro de manutenção"**; botão **"+ Registrar manutenção"**.
+- **Cards de registro:**
+  - Linha meta: data (`calendar` + data pt-BR) e chip do nome da bike (emerald-50).
+  - Descrição (destaque).
+  - Oficina (se houver).
+  - Observações em itálico (se houver).
+  - Custo formatado em R$ (se > 0).
+  - Miniatura 64×64 da nota fiscal (se houver) → abre em nova aba.
+  - Ações à direita: **lápis** (editar) e **lixeira** (excluir).
+- **Excluir:** confirmação **"Excluir este registro?"**.
+- **Ordenação:** por data decrescente.
+
+---
+
+### TELA 8 — Gastos (`/expenses`)
+
+- **Cabeçalho:** título **"Gastos"**, subtítulo **"Acompanhe seus investimentos"**.
+- **Dois cards-resumo** (grid 2 colunas):
+  - **"Este mês"** — gradiente emerald-500 → emerald-600, valor grande.
+  - **"Este ano"** — gradiente slate-800 → slate-900, valor grande.
+- **Card "Últimos 6 meses":** gráfico de **barras** (Recharts) com os 6 meses (mês abreviado pt-BR), barras emerald `#10B981` com cantos superiores arredondados; eixo Y abrevia milhares ("k"); tooltip em R$.
+- **Card "Por bicicleta":** gráfico de **rosca (donut)** + legenda com cor, nome e valor, ordenado do maior gasto para o menor.
+- **Estado vazio:** card slate-50 → **"Nenhum gasto registrado ainda"** + **"Registre manutenções para ver os gastos aqui"**.
+- *(O gráfico "Últimos 6 meses" é renderizado sempre, mesmo sem dados — as barras ficam zeradas.)*
+
+---
+
+### TELA 9 — Página não encontrada (`*`)
+
+Tela padrão de "não encontrado" para rotas inválidas, com link de retorno ao início.
+
+---
+
+### MODAIS (bottom-sheet/dialog no Android)
+
+**M1 — Nova/Editar bicicleta** (título **"Nova bicicleta"** / **"Editar bicicleta"**)
+- Área de foto 112×112 (borda tracejada, câmera ou miniatura) + texto **"Toque para adicionar foto"**.
+- **"Nome *"** (obrigatório, placeholder "Ex: Speed Force").
+- **"Marca"** ("Ex: Trek") e **"Modelo"** ("Ex: Émonda SLR") lado a lado.
+- **"Ano"** (numérico, "2024"), **"Peso (kg)"** (decimal, "7.5"), **"Tipo"** (select) em 3 colunas.
+- Botões: **"Cancelar"** e **"Adicionar"**/**"Salvar"**.
+
+**M2 — Novo/Editar componente** (título **"Novo componente"** / **"Editar componente"**)
+- **"Tipo *"** (select; ao trocar, atualiza a vida útil recomendada para o padrão do tipo — exceto ao editar).
+- **"Nome personalizado"** ("Ex: Pneu traseiro") + dica **"Deixe vazio para usar o nome do tipo"**.
+- **"Data de instalação"** (date, padrão hoje) e **"KM na instalação"** (padrão = km atual da bike).
+- **"Vida útil recomendada"** (km, pré-preenchida pelo tipo) e **"Vida útil personalizada"** (km, opcional).
+- **"Observações"** (textarea, 2 linhas).
+- Botões **"Cancelar"** / **"Adicionar"** / **"Salvar"**.
+
+**M3 — Nova/Editar manutenção** (título **"Nova manutenção"** / **"Editar registro"**)
+- **"Bicicleta *"** (select obrigatório, primeira bike pré-selecionada).
+- **"Descrição *"** ("Ex: Troca de corrente e cassete").
+- **"Data"** (date, padrão hoje) e **"Valor (R$)"** (decimal, "0,00").
+- **"Oficina"** ("Ex: Bike Shop Centro").
+- **"Foto da nota fiscal"** (área 80 px com câmera/miniatura).
+- **"Observações"** (textarea).
+- Botões **"Cancelar"** / **"Adicionar"** / **"Salvar"**.
+
+**Confirmações nativas** (diálogos do sistema no Android) para exclusões, com os textos exatos listados acima.
+
+---
+
+## 4. Estrutura de Dados (Entidades e Campos)
+
+Todas as entidades possuem, além dos campos abaixo, os campos de sistema: **`id`** (string), **`created_date`**, **`updated_date`** (data/hora), **`created_by_id`** (string — dono, preenchido automaticamente).
+
+### Entidade: Bike
+
+| Campo | Tipo | Obrigatório | Padrão | Descrição |
+|---|---|---|---|---|
+| `name` | texto | **Sim** | — | Nome da bike |
+| `brand` | texto | Não | — | Marca |
+| `model` | texto | Não | — | Modelo |
+| `year` | número | Não | — | Ano |
+| `weight` | número | Não | — | Peso em kg (decimal) |
+| `type` | enum | **Sim** | `road` | `road` (Estrada), `mtb` (MTB), `gravel` (Gravel), `urban` (Urbana) |
+| `photo_url` | texto (URL de imagem) | Não | — | Foto da bike |
+| `total_km` | número | Não | `0` | Quilometragem total acumulada |
+
+### Entidade: BikeComponent
+
+| Campo | Tipo | Obrigatório | Padrão | Descrição |
+|---|---|---|---|---|
+| `bike_id` | texto (FK → Bike.id) | **Sim** | — | Bike à qual pertence |
+| `component_type` | enum | **Sim** | `chain` | Ver enum abaixo |
+| `custom_name` | texto | Não | — | Substitui o nome do tipo na exibição |
+| `install_date` | data | Não | hoje | Data de instalação |
+| `km_at_install` | número | Não | `0` | KM da bike no momento da instalação |
+| `recommended_lifespan` | número | Não | padrão do tipo | Vida útil recomendada (km) |
+| `custom_lifespan` | número | Não | — | Vida útil personalizada (km); **prevalece** sobre a recomendada |
+| `notes` | texto | Não | — | Observações |
+
+**Enum `component_type` (com vida útil padrão):**
+
+| Valor | Label | Vida útil padrão (km) |
+|---|---|---|
+| `chain` | Corrente | 3.000 |
+| `cassette` | Cassete | 10.000 |
+| `chainrings` | Coroas | 15.000 |
+| `brake_pads` | Pastilhas | 1.500 |
+| `discs` | Discos | 20.000 |
+| `tires` | Pneus | 4.000 |
+| `sealant` | Selante | 2.000 |
+| `bearings` | Rolamentos | 20.000 |
+| `other` | Outro | 5.000 |
+
+### Entidade: MaintenanceRecord
+
+| Campo | Tipo | Obrigatório | Padrão | Descrição |
+|---|---|---|---|---|
+| `bike_id` | texto (FK) | **Sim** | — | Bike relacionada |
+| `bike_name` | texto | Não | — | **Nome da bike desnormalizado** (copiado no momento do salvamento) |
+| `date` | data (YYYY-MM-DD) | Não | — | Data do serviço |
+| `description` | texto | **Sim** | — | Descrição do serviço |
+| `cost` | número | Não | `0` | Valor gasto (R$) |
+| `workshop` | texto | Não | — | Oficina |
+| `invoice_photo_url` | texto (URL de imagem) | Não | — | Foto da nota fiscal |
+| `notes` | texto | Não | — | Observações |
+
+### Entidade: User (nativa da plataforma)
+
+| Campo | Tipo | Observação |
+|---|---|---|
+| `id` | texto | — |
+| `email` | texto | — |
+| `full_name` | texto | — |
+| `role` | enum | `admin` / `user` |
+
+### Relacionamentos
+
+- **Bike 1 → N BikeComponent** (via `bike_id`).
+- **Bike 1 → N MaintenanceRecord** (via `bike_id`; `bike_name` é cópia textual para exibição).
+- **User 1 → N** (todas as entidades) via `created_by_id`.
+- Não há exclusão em cascata: excluir uma bike **não** apaga automaticamente componentes ou manutenções vinculados (o app atual não remove os filhos — ver regra de negócio).
+
+---
+
+## 5. Regras de Negócio e Cálculos
+
+### Fórmulas de saúde (motor central)
+
+```
+uso = max(0, km_atual_da_bike − km_at_install)
+
+vida_util = custom_lifespan  OU  recommended_lifespan  OU  defaultLifespan_do_tipo
+            (primeiro valor não vazio/positivo, nessa ordem)
+
+saúde_do_componente = round(100 − (uso / vida_util) × 100)
+    • se vida_util ≤ 0 → saúde = 100
+    • resultado limitado a [0, 100]
+
+saúde_da_bike = round( média das saúdes de todos os componentes )
+    • se não houver componentes → 100
+```
+
+- `km_atual_da_bike` = `bike.total_km`.
+- `restante` exibido = `max(0, vida_util − uso)`.
+
+### Faixas de status
+
+| Status | Condição | Cor |
+|---|---|---|
+| **good** | saúde ≥ 75 | `#10B981` |
+| **warning** | 40 ≤ saúde < 75 | `#F59E0B` |
+| **critical** | saúde < 40 | `#EF4444` |
+
+**Alerta no Início:** lista componentes com saúde **< 50%** (regra distinta da faixa de cor).
+
+### Formatação
+
+- **Moeda:** `Intl.NumberFormat('pt-BR', { style:'currency', currency:'BRL' })` → `R$ 1.234,56`.
+- **Quilometragem:** inteiro arredondado com separador de milhar pt-BR + sufixo `" km"` → `1.234 km`.
+- **Datas:** exibição `toLocaleDateString('pt-BR')` → `dd/mm/aaaa`.
+- **Meses nos gráficos:** abreviados pt-BR, sem ponto (`jan`, `fev`…).
+
+### Ordenações
+
+- **Componentes (Detalhe da Bike):** ascendente por saúde (piores primeiro).
+- **Componentes (Início):** ordem da API, sem ordenação.
+- **Manutenções (lista):** por `date` decrescente (limite 200).
+- **Gastos:** consulta até 500 registros, ordenados por `date` decrescente; "Por bicicleta" ordenado por valor decrescente.
+
+### Agregações de Gastos
+
+- **Este mês:** soma de `cost` dos registros do mês/ano corrente.
+- **Este ano:** soma de `cost` dos registros do ano corrente.
+- **Últimos 6 meses:** 6 barras, do mês atual retrocedendo 5 meses; soma por mês.
+- **Por bicicleta:** agrupa por `bike_name` (fallback **"Sem bike"**) e soma; ordena desc.
+
+### Validações de formulário
+
+- **Bike:** `name` obrigatório; `year` e `weight` convertidos para número (vazio → nulo); `type` padrão `road`.
+- **Componente:** `bike_id` implícito (vem da tela); `component_type` padrão `chain`; `km_at_install` numérico (padrão 0); `recommended_lifespan` e `custom_lifespan` numéricos (vazio → nulo); textos vazios → nulo.
+- **Manutenção:** `bike_id` e `description` obrigatórios; `cost` numérico (vazio → 0); `bike_name` preenchido automaticamente com o nome da bike escolhida.
+- **Edição de KM (Detalhe):** aceita apenas número ≥ 0; caso contrário ignora.
+- **Cadastro/Reset:** senhas devem coincidir.
+
+### Comportamentos condicionais
+
+- Ao **trocar o tipo** de componente em criação, a vida útil recomendada é atualizada para o padrão do tipo; em **edição**, mantém o valor atual.
+- O **seletor de bikes** do Início só aparece com 2+ bikes.
+- O **alerta** do Início só aparece com componentes < 50%.
+- **Custo** só é exibido no card de manutenção se > 0.
+- **Foto da nota** só aparece se houver.
+- **Sem exclusão em cascata:** excluir bike deixa componentes/manutenções órfãos no banco (eles não aparecem nas telas porque são filtrados por `bike_id`, mas continuam existindo). *(Recomendação para a versão Android: implementar exclusão em cascata ou bloquear a exclusão com vínculos.)*
+
+---
+
+## 6. Autenticação, Permissões e Integrações
+
+### Login e cadastro
+
+- **Métodos:** e-mail/senha **e** Google (OAuth).
+- **Cadastro:** cria conta → envia **OTP de 6 dígitos** por e-mail → verificação → sessão. Possui **reenvio de código**.
+- **Recuperação de senha:** link por e-mail com token; tela de nova senha lê o token da URL.
+- **Sessão:** token persistido; telas internas exigem autenticação (redirecionam para login se ausente).
+
+### Papéis de usuário
+
+| Papel | Permissões |
+|---|---|
+| **user** | Acessa apenas os próprios dados |
+| **admin** | Acessa os próprios dados **e** os de todos os usuários (rede de segurança/suporte) |
+
+### Privacidade dos dados (Row-Level Security)
+
+Aplicada no backend, por entidade (Bike, BikeComponent, MaintenanceRecord), nas 4 operações:
+
+| Operação | Regra |
+|---|---|
+| **Ler** | `created_by_id = usuário logado` **OU** papel `admin` |
+| **Criar** | `created_by_id` = usuário logado (carimbado pelo servidor) |
+| **Editar** | dono OU admin |
+| **Apagar** | dono ou admin |
+
+- **`created_by_id` não pode ser falsificado** — o backend sempre carimba o autor real.
+- **Todos os dados são privados por usuário**; nada é compartilhado entre contas (exceto visão do admin).
+- **Limitação conhecida:** as regras não validam se um `bike_id` pertence ao usuário (checagem entre registros não é possível no RLS). Mitigação atual: a leitura por dono impede que um registro forjado apareça para a vítima; fechar 100% exigiria função de backend.
+
+### Integrações e recursos de dispositivo
+
+| Recurso | Situação |
+|---|---|
+| **Upload de imagens** | Usado para foto da bike e foto da nota fiscal. No app atual os arquivos são **públicos** (URL permanente). |
+| **Câmera/galeria** | Acesso via seletor de imagem (`accept="image/*"`) — no Android, usar câmera + galeria. |
+| **IA / LLM** | **Não há** nenhum recurso de IA implementado. |
+| **Notificações push** | **Não há** notificações implementadas. |
+| **Strava** | Apenas **card placeholder "Em breve"** — não integrado. |
+| **APIs externas** | Nenhuma além de autenticação Google e armazenamento de arquivos. |
+
+---
+
+## 7. Dados Iniciais, Enums e Copy
+
+### Dados de seed
+**Não há** dados de exemplo no estado atual do banco (nenhuma bike, componente ou manutenção pré-carregada). O app inicia no estado vazio e mostra a tela de boas-vindas.
+
+### Enums fixos
+
+**Tipos de bike:** `road` = Estrada · `mtb` = MTB · `gravel` = Gravel · `urban` = Urbana
+
+**Tipos de componente (com vida útil padrão em km):**
+Corrente (3.000) · Cassete (10.000) · Coroas (15.000) · Pastilhas (1.500) · Discos (20.000) · Pneus (4.000) · Selante (2.000) · Rolamentos (20.000) · Outro (5.000)
+
+### Textos de interface (copy completa)
+
+**Autenticação**
+- "Bem-vindo de volta" · "Acesse sua conta" · "Entrar com Google" · "ou" · "E-mail" · "Esqueceu a senha?" · "Senha" · "Entrar" · "Entrando..." · "Não tem conta?" · "Criar conta"
+- "Crie sua conta" — "Cadastre-se para começar" · "Criar conta" · "Criando conta..." · "Já tem conta? Entrar"
+- "Verifique seu e-mail" — "Enviamos um código para {email}" · "Verificar" · "Verificando..." · "Não recebeu o código? Reenviar" · Toast: "Código enviado" / "Verifique seu e-mail para o novo código."
+- "Recuperar senha" / "Enviaremos um link para redefini-la" / "Enviar link" / "Enviando..." / "Se existir uma conta com esse e-mail, você receberá um link de redefinição em breve." / "Voltar para login"
+- "Link inválido" / "Este link de redefinição está ausente ou é inválido" / "O link usado parece estar incompleto. Solicite um novo e-mail de redefinição de senha." / "Solicitar novo link"
+- "Nova senha" / "Digite sua nova senha abaixo" / "Redefinir senha" / "Redefinindo..."
+- Erros: "E-mail ou senha inválidos", "As senhas não coincidem", "Falha no cadastro", "Código de verificação inválido", "Falha ao reenviar código", "Falha ao redefinir senha"
+
+### Textos de interface (por tela)
+
+- **Início:** "BIKECARE", "Olá! 👋", "Conectar com Strava", "Sincronize sua quilometragem automaticamente", "Em breve", "Saúde da Bike", "Geral", "Quilometragem", "Componentes", "{n} ativos", "Tipo", "Atenção necessária", "Gerenciar", "Nenhum componente cadastrado", "Adicione componentes para calcular a saúde", "restante", "Bem-vindo ao BikeCare", "Cadastre sua primeira bicicleta para acompanhar a saúde dos componentes e manutenções.", "Adicionar bicicleta"
+- **Bikes:** "Minhas Bikes", "{n} bicicleta(s)", "saúde", "Nenhuma bicicleta cadastrada", "Adicionar bicicleta", "Excluir {nome}?"
+- **Detalhe:** "Bikes", "Sem marca", "Quilometragem", "Componentes", "Adicionar", "Nenhum componente cadastrado", "Adicionar primeiro componente", "Instalado em {data}", "{uso} / {vida}", "{restante} restante", "Histórico de manutenção", "Bicicleta não encontrada", "Voltar para bikes", "Excluir {componente}?"
+- **Manutenção:** "Manutenção", "{n} registro(s)", "Todas", "Nenhum registro de manutenção", "Registrar manutenção", "Excluir este registro?"
+- **Gastos:** "Gastos", "Acompanhe seus investimentos", "Este mês", "Este ano", "Últimos 6 meses", "Por bicicleta", "Sem bike", "Nenhum gasto registrado ainda", "Registre manutenções para ver os gastos aqui"
+- **Formulários:** "Nova bicicleta"/"Editar bicicleta", "Toque para adicionar foto", "Nome *", "Marca", "Modelo", "Ano", "Peso (kg)", "Tipo", "Novo componente"/"Editar componente", "Tipo *", "Nome personalizado", "Deixe vazio para usar o nome do tipo", "Data de instalação", "KM na instalação", "Vida útil recomendada", "Vida útil personalizada", "Observações", "Nova manutenção"/"Editar registro", "Bicicleta *", "Descrição *", "Data", "Valor (R$)", "Oficina", "Foto da nota fiscal", "Selecione...", "Cancelar", "Adicionar", "Salvar"
+- **Placeholders:** "Ex: Speed Force", "Ex: Trek", "Ex: Émonda SLR", "2024", "7.5", "Ex: Pneu traseiro", "Ex: Troca de corrente e cassete", "0,00", "Ex: Bike Shop Centro", "Notas...", "Notas sobre o componente...", "you@example.com", "••••••••"
+
+---
+
+**Notas de recriação para Android:** o app é essencialmente uma UI de formulários e cálculos locais sobre dados remotos; as únicas dependências de plataforma são autenticação (e-mail/senha + Google), upload de imagens (câmera/galeria) e o backend com RLS. Não há IA, push, Strava funcional nem lógica de servidor além de CRUD e controle de acesso.

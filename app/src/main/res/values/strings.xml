@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">BikeCare</string>
+    <string name="nav_home">Início</string>
+    <string name="nav_bikes">Bikes</string>
+    <string name="nav_maintenance">Manutenção</string>
+    <string name="nav_expenses">Gastos</string>
+    <string name="sign_in_google">Entrar com Google</string>
+    <string name="sign_out">Sair</string>
+</resources>
