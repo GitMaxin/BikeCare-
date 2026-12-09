@@ -148,16 +148,20 @@ class ComponentAiEstimator {
         bike: Bike,
         componentType: ComponentType,
         componentModelName: String,
-        usageProfile: UsageProfile
+        usageProfile: UsageProfile,
+        riderWeightKg: Double? = null
     ): ComponentLifespanEstimate {
         val cleanModelName = componentModelName.trim().ifBlank { "Genérico / Não especificado" }
         val inferredType = ComponentLifespanDefaults.inferComponentTypeFromName(cleanModelName)
         val effectiveType = inferredType ?: componentType
 
+        val validRiderWeight = riderWeightKg?.takeIf { it in 30.0..200.0 }
         val baselineKm = ComponentLifespanDefaults.suggestedLifespanKm(
             componentType = effectiveType,
             bikeType = bike.bikeType,
-            usageProfile = usageProfile
+            usageProfile = usageProfile,
+            bikeWeightKg = bike.weight,
+            riderWeightKg = validRiderWeight
         ).toInt()
 
         val bikeDetails = buildString {
@@ -171,6 +175,14 @@ class ComponentAiEstimator {
             } else if (bike.name.isNotBlank()) {
                 append(" | Bike: ${bike.name}")
             }
+            if (bike.weight != null) {
+                append(" | Peso da bike: ${bike.weight} kg")
+            }
+        }
+        val riderWeightLine = if (validRiderWeight != null) {
+            "\n            - Peso do ciclista informado: ${validRiderWeight.toInt()} kg"
+        } else {
+            ""
         }
 
         val prompt = """
@@ -178,11 +190,11 @@ class ComponentAiEstimator {
             - Marca/Modelo informado pelo usuário: $cleanModelName
             - Tipo selecionado no formulário: ${effectiveType.label}
             - Bicicleta: $bikeDetails
-            - Perfil de uso: ${usageProfile.label} (${usageProfile.description})
+            - Perfil de uso: ${usageProfile.label} (${usageProfile.description})$riderWeightLine
             - Referência padrão do app para este perfil: $baselineKm km
 
             IMPORTANTE: Se "Marca/Modelo informado pelo usuário" descrever claramente um tipo específico de peça (ex.: "cassete grx 11v" é um cassete, "pneu pirelli" é um pneu, "pastilha shimano" é uma pastilha), SEMPRE avalie a peça real descrita em Marca/Modelo e retorne o código correspondente em detectedComponentType, mesmo que outro tipo tenha sido selecionado no formulário.
-            Considere diferenças reais de durabilidade (ex.: compostos de borracha em pneus, grupos de entrada vs intermediários/top, pastilhas orgânicas vs metálicas, lubrificação a cera vs óleo em condições severas).
+            Considere diferenças reais de durabilidade (ex.: compostos de borracha em pneus, grupos de entrada vs intermediários/top, pastilhas orgânicas vs metálicas, lubrificação a cera vs óleo em condições severas, e o impacto da massa total ciclista + bike no desgaste de pastilhas, discos e pneus quando o peso for informado).
             Se o modelo específico não tiver uma vida útil diferente do padrão ou for genérico, mantenha uma estimativa próxima à realidade da modalidade e explique brevemente.
         """.trimIndent()
 

@@ -21,10 +21,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.OilBarrel
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,11 +38,14 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -83,6 +90,9 @@ fun NotificationSettingsSheet(
     onToggleStravaSyncNotify: (Boolean) -> Unit,
     onToggleSealantReminder: (Boolean) -> Unit,
     onSelectSealantIntervalDays: (Int) -> Unit,
+    onToggleLubeReminders: (Boolean) -> Unit,
+    onSelectLubeIntervalKm: (Int) -> Unit,
+    onSaveRiderWeight: (Double?) -> Unit,
     onSendTestNotification: () -> Unit,
     onPermissionMessage: (String) -> Unit,
     onDismiss: () -> Unit
@@ -93,6 +103,12 @@ fun NotificationSettingsSheet(
         mutableStateOf(BikeCareNotifier.hasSystemPermission(context))
     }
     var pendingTestAfterPermission by remember { mutableStateOf(false) }
+    var riderWeightInput by remember(preferences.riderWeightKg) {
+        val initial = preferences.riderWeightKg?.let {
+            if (it % 1.0 == 0.0) it.toInt().toString() else it.toString()
+        } ?: ""
+        mutableStateOf(initial)
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -331,6 +347,140 @@ fun NotificationSettingsSheet(
                     }
                 }
             }
+        }
+
+        HorizontalDivider(color = Slate100)
+
+        // 4. Chain Lube & Post-Rain Care Reminders
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            NotificationToggleRow(
+                title = "Lubrificação e limpeza pós-chuva",
+                subtitle = "Lembra quando atingir a meta de km desde a última lubrificação ou após marcar um pedal na chuva.",
+                checked = preferences.lubeRemindersEnabled,
+                enabled = true,
+                testTag = "switch_lube_reminders",
+                onCheckedChange = onToggleLubeReminders
+            )
+
+            if (preferences.lubeRemindersEnabled) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.OilBarrel,
+                        contentDescription = null,
+                        tint = Emerald600,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Intervalo entre lubrificações:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Slate700
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(200, 300, 400).forEach { km ->
+                        val selected = preferences.lubeIntervalKm == km
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectLubeIntervalKm(km) },
+                            label = { Text("$km km") },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Emerald50,
+                                selectedLabelColor = Emerald700,
+                                selectedLeadingIconColor = Emerald700
+                            ),
+                            modifier = Modifier.testTag("lube_km_$km")
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = Slate100)
+
+        // 5. Rider Weight Profile
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = Emerald600,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Perfil do ciclista",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Slate900,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            val parsedWeight = riderWeightInput.trim().replace(',', '.').toDoubleOrNull()
+            val validWeight = parsedWeight?.takeIf { it in 30.0..200.0 }
+            OutlinedTextField(
+                value = riderWeightInput,
+                onValueChange = { next ->
+                    riderWeightInput = next
+                    val parsed = next.trim().replace(',', '.').toDoubleOrNull()
+                    val valid = parsed?.takeIf { it in 30.0..200.0 }
+                    if (next.isBlank()) {
+                        onSaveRiderWeight(null)
+                    } else if (valid != null) {
+                        onSaveRiderWeight(valid)
+                    }
+                },
+                label = { Text("Seu peso (kg) — opcional") },
+                placeholder = { Text("Ex: 75") },
+                trailingIcon = if (riderWeightInput.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = {
+                                riderWeightInput = ""
+                                onSaveRiderWeight(null)
+                            },
+                            modifier = Modifier.testTag("clear_rider_weight_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Limpar peso",
+                                tint = Slate400
+                            )
+                        }
+                    }
+                } else null,
+                supportingText = {
+                    val msg = when {
+                        riderWeightInput.isNotBlank() && validWeight == null ->
+                            "Digite um peso válido entre 30 e 200 kg."
+                        validWeight != null ->
+                            "Salvo (${validWeight.toInt()} kg) — ajusta pastilhas, discos e pneus."
+                        else ->
+                            "Opcional — usado para calibrar a vida útil de freios e pneus."
+                    }
+                    Text(msg)
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_rider_weight_input")
+            )
         }
 
         Spacer(modifier = Modifier.height(4.dp))

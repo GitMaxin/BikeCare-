@@ -76,8 +76,10 @@ import kotlin.math.roundToInt
 fun ComponentFormSheet(
     bike: Bike,
     editingComponent: BikeComponent?,
+    savedRiderWeightKg: Double?,
     aiEstimateState: AiEstimateUiState,
-    onEstimateWithAi: (ComponentType, String, UsageProfile) -> Unit,
+    onEstimateWithAi: (ComponentType, String, UsageProfile, Double?) -> Unit,
+    onSaveRiderWeight: (Double?) -> Unit,
     onClearAiEstimate: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (
@@ -108,6 +110,17 @@ fun ComponentFormSheet(
         mutableStateOf(initialUsed.roundToInt().toString())
     }
     var selectedProfile by remember(editingComponent) { mutableStateOf(UsageProfile.STANDARD) }
+    var riderWeightText by remember(savedRiderWeightKg) {
+        val formatted = savedRiderWeightKg?.let {
+            if (it % 1.0 == 0.0) it.toInt().toString() else it.toString()
+        } ?: ""
+        mutableStateOf(formatted)
+    }
+    val rawRiderWeight = riderWeightText.trim().replace(',', '.').toDoubleOrNull()
+    val validRiderWeight = rawRiderWeight?.takeIf { it in 30.0..200.0 }
+    val isWeightSensitive = ComponentLifespanDefaults.isWeightSensitive(selectedType)
+
+    var userEditedLifespanManually by remember(editingComponent) { mutableStateOf(isEditing) }
     var lifespanText by remember(editingComponent, bike.bikeType) {
         val initialKm = if (editingComponent != null) {
             BikeCareCalculations.effectiveLifespanKm(editingComponent)
@@ -115,7 +128,9 @@ fun ComponentFormSheet(
             ComponentLifespanDefaults.suggestedLifespanKm(
                 componentType = ComponentType.CHAIN,
                 bikeType = bike.bikeType,
-                usageProfile = UsageProfile.STANDARD
+                usageProfile = UsageProfile.STANDARD,
+                bikeWeightKg = bike.weight,
+                riderWeightKg = savedRiderWeightKg
             )
         }
         mutableStateOf(initialKm.toInt().toString())
@@ -132,6 +147,7 @@ fun ComponentFormSheet(
                 selectedType = detected
             }
             lifespanText = aiEstimateState.estimate.estimatedKm.toString()
+            userEditedLifespanManually = false
             errorMsg = null
         }
     }
@@ -171,15 +187,28 @@ fun ComponentFormSheet(
                     onDismissRequest = { typeExpanded = false }
                 ) {
                     ComponentType.entries.forEach { t ->
-                        val baseForBike = ComponentLifespanDefaults.baseLifespanKm(t, bike.bikeType)
+                        val baseForBike = ComponentLifespanDefaults.suggestedLifespanKm(
+                            componentType = t,
+                            bikeType = bike.bikeType,
+                            usageProfile = UsageProfile.STANDARD,
+                            bikeWeightKg = bike.weight,
+                            riderWeightKg = validRiderWeight
+                        )
                         DropdownMenuItem(
                             text = { Text("${t.label} (~${Formatters.formatKm(baseForBike)})") },
                             onClick = {
                                 selectedType = t
                                 userManuallyPickedType = true
                                 if (!isEditing) {
+                                    userEditedLifespanManually = false
                                     lifespanText = ComponentLifespanDefaults
-                                        .suggestedLifespanKm(t, bike.bikeType, selectedProfile)
+                                        .suggestedLifespanKm(
+                                            componentType = t,
+                                            bikeType = bike.bikeType,
+                                            usageProfile = selectedProfile,
+                                            bikeWeightKg = bike.weight,
+                                            riderWeightKg = validRiderWeight
+                                        )
                                         .toInt()
                                         .toString()
                                 }
@@ -199,8 +228,15 @@ fun ComponentFormSheet(
                         val inferred = ComponentLifespanDefaults.inferComponentTypeFromName(newValue)
                         if (inferred != null && inferred != selectedType) {
                             selectedType = inferred
+                            userEditedLifespanManually = false
                             lifespanText = ComponentLifespanDefaults
-                                .suggestedLifespanKm(inferred, bike.bikeType, selectedProfile)
+                                .suggestedLifespanKm(
+                                    componentType = inferred,
+                                    bikeType = bike.bikeType,
+                                    usageProfile = selectedProfile,
+                                    bikeWeightKg = bike.weight,
+                                    riderWeightKg = validRiderWeight
+                                )
                                 .toInt()
                                 .toString()
                             onClearAiEstimate()
@@ -362,8 +398,15 @@ fun ComponentFormSheet(
                             selected = selected,
                             onClick = {
                                 selectedProfile = profile
+                                userEditedLifespanManually = false
                                 lifespanText = ComponentLifespanDefaults
-                                    .suggestedLifespanKm(selectedType, bike.bikeType, profile)
+                                    .suggestedLifespanKm(
+                                        componentType = selectedType,
+                                        bikeType = bike.bikeType,
+                                        usageProfile = profile,
+                                        bikeWeightKg = bike.weight,
+                                        riderWeightKg = validRiderWeight
+                                    )
                                     .toInt()
                                     .toString()
                                 onClearAiEstimate()
@@ -402,21 +445,84 @@ fun ComponentFormSheet(
                 )
             }
 
+            if (isWeightSensitive) {
+                OutlinedTextField(
+                    value = riderWeightText,
+                    onValueChange = { next ->
+                        riderWeightText = next
+                        errorMsg = null
+                        val parsed = next.trim().replace(',', '.').toDoubleOrNull()
+                        val valid = parsed?.takeIf { it in 30.0..200.0 }
+                        if (!isEditing && !userEditedLifespanManually && (next.isBlank() || valid != null)) {
+                            lifespanText = ComponentLifespanDefaults
+                                .suggestedLifespanKm(
+                                    componentType = selectedType,
+                                    bikeType = bike.bikeType,
+                                    usageProfile = selectedProfile,
+                                    bikeWeightKg = bike.weight,
+                                    riderWeightKg = valid
+                                )
+                                .toInt()
+                                .toString()
+                            onClearAiEstimate()
+                        }
+                    },
+                    label = { Text("Seu peso (kg) — opcional") },
+                    placeholder = { Text("Ex: 75") },
+                    supportingText = {
+                        val effectiveBikeKg = bike.weight?.takeIf { it in 4.0..35.0 }
+                            ?: ComponentLifespanDefaults.defaultBikeWeightKg(bike.bikeType)
+                        val supportText = when {
+                            riderWeightText.isNotBlank() && validRiderWeight == null ->
+                                "Informe um peso entre 30 e 200 kg (ou deixe em branco)."
+                            validRiderWeight != null -> {
+                                val mult = ComponentLifespanDefaults.weightMultiplier(
+                                    componentType = selectedType,
+                                    bikeType = bike.bikeType,
+                                    bikeWeightKg = bike.weight,
+                                    riderWeightKg = validRiderWeight
+                                )
+                                val deltaPct = ((mult - 1.0) * 100.0).roundToInt()
+                                val sign = if (deltaPct >= 0) "+$deltaPct%" else "$deltaPct%"
+                                val totalMass = (validRiderWeight + effectiveBikeKg).roundToInt()
+                                "Massa total ~${totalMass} kg (${sign} na vida útil estimada de ${selectedType.label.lowercase()})."
+                            }
+                            else ->
+                                "Opcional — ajusta o desgaste de freios e pneus pelo peso total."
+                        }
+                        Text(supportText)
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("component_rider_weight_input")
+                )
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = lifespanText,
                     onValueChange = {
                         lifespanText = it
+                        userEditedLifespanManually = true
                         errorMsg = null
                     },
                     label = { Text("Vida útil estimada (km) *") },
                     supportingText = {
                         val baseline = ComponentLifespanDefaults.suggestedLifespanKm(
-                            selectedType,
-                            bike.bikeType,
-                            selectedProfile
+                            componentType = selectedType,
+                            bikeType = bike.bikeType,
+                            usageProfile = selectedProfile,
+                            bikeWeightKg = bike.weight,
+                            riderWeightKg = validRiderWeight
                         )
-                        Text("Base ${bike.bikeType.label} (${selectedProfile.label}): ${Formatters.formatKm(baseline)}")
+                        val weightSuffix = if (isWeightSensitive && validRiderWeight != null) {
+                            " · ${validRiderWeight.toInt()} kg"
+                        } else {
+                            ""
+                        }
+                        Text("Base ${bike.bikeType.label} (${selectedProfile.label}$weightSuffix): ${Formatters.formatKm(baseline)}")
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -427,7 +533,16 @@ fun ComponentFormSheet(
 
                 val isAiLoading = aiEstimateState is AiEstimateUiState.Loading
                 OutlinedButton(
-                    onClick = { onEstimateWithAi(selectedType, customName, selectedProfile) },
+                    onClick = {
+                        if (isWeightSensitive && riderWeightText.isNotBlank() && validRiderWeight == null) {
+                            errorMsg = "Informe um peso válido entre 30 e 200 kg ou deixe em branco."
+                            return@OutlinedButton
+                        }
+                        if (isWeightSensitive && validRiderWeight != savedRiderWeightKg) {
+                            onSaveRiderWeight(validRiderWeight)
+                        }
+                        onEstimateWithAi(selectedType, customName, selectedProfile, validRiderWeight ?: savedRiderWeightKg)
+                    },
                     enabled = !isAiLoading,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -540,7 +655,14 @@ fun ComponentFormSheet(
                                     color = CriticalRed
                                 )
                                 TextButton(
-                                    onClick = { onEstimateWithAi(selectedType, customName, selectedProfile) }
+                                    onClick = {
+                                        onEstimateWithAi(
+                                            selectedType,
+                                            customName,
+                                            selectedProfile,
+                                            validRiderWeight ?: savedRiderWeightKg
+                                        )
+                                    }
                                 ) {
                                     Text("Tentar novamente", color = CriticalRed, fontWeight = FontWeight.SemiBold)
                                 }
@@ -585,6 +707,10 @@ fun ComponentFormSheet(
                     onClick = {
                         val parsedUsedKm = alreadyUsedKmText.trim().replace(',', '.').toDoubleOrNull()
                         val parsedLifespan = lifespanText.trim().replace(',', '.').toDoubleOrNull()
+                        if (isWeightSensitive && riderWeightText.isNotBlank() && validRiderWeight == null) {
+                            errorMsg = "Informe um peso válido entre 30 e 200 kg ou deixe em branco."
+                            return@Button
+                        }
                         if (parsedUsedKm == null || parsedUsedKm < 0.0 || parsedLifespan == null || parsedLifespan <= 0.0) {
                             errorMsg = "Informe uma quilometragem válida e vida útil maior que 0."
                             return@Button
@@ -592,6 +718,9 @@ fun ComponentFormSheet(
                         if (parsedUsedKm > bike.totalKm + 1.0) {
                             errorMsg = "Os km já rodados na peça não podem ser maiores que o odômetro atual da bike (${Formatters.formatKm(bike.totalKm)})."
                             return@Button
+                        }
+                        if (isWeightSensitive && validRiderWeight != savedRiderWeightKg) {
+                            onSaveRiderWeight(validRiderWeight)
                         }
                         val kmInstall = if (abs(parsedUsedKm - bike.totalKm) <= 1.0) {
                             0.0

@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -191,6 +195,7 @@ private fun AuthenticatedBikeCareShell(
     val showStravaLinkSheet by viewModel.showStravaLinkSheet.collectAsStateWithLifecycle()
     val aiEstimateState by viewModel.aiEstimateState.collectAsStateWithLifecycle()
     val notificationPreferences by viewModel.notificationPreferences.collectAsStateWithLifecycle()
+    val bikeLubeStates by viewModel.bikeLubeStates.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) {
@@ -211,6 +216,24 @@ private fun AuthenticatedBikeCareShell(
     var showNotificationSettingsSheet by remember { mutableStateOf(false) }
     var hasNotificationPermission by remember {
         mutableStateOf(BikeCareNotifier.hasSystemPermission(context))
+    }
+
+    val initialPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted && BikeCareNotifier.hasSystemPermission(context)
+    }
+
+    LaunchedEffect(currentUserId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val prefsStore = NotificationPreferencesStore(context)
+            if (!prefsStore.hasPromptedInitialPermissions()) {
+                prefsStore.markInitialPermissionsPrompted()
+                if (!BikeCareNotifier.hasSystemPermission(context)) {
+                    initialPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -344,6 +367,8 @@ private fun AuthenticatedBikeCareShell(
                                 HomeScreen(
                                     bikesState = bikesState,
                                     componentsState = componentsState,
+                                    bikeLubeStates = bikeLubeStates,
+                                    lubeIntervalKm = notificationPreferences.lubeIntervalKm,
                                     selectedBikeId = selectedHomeBikeId,
                                     stravaSession = stravaSession,
                                     isStravaConfigured = viewModel.isStravaConfigured,
@@ -352,6 +377,7 @@ private fun AuthenticatedBikeCareShell(
                                     onSelectBike = { viewModel.selectHomeBike(it) },
                                     onAddFirstBike = { editingBike = null; showBikeSheet = true },
                                     onManageBike = { navController.navigate(Routes.bikeDetail(it)) },
+                                    onMarkBikeLubed = { viewModel.markBikeLubed(it) },
                                     onStravaClicked = {
                                         viewModel.onStravaCardClicked { intent ->
                                             try {
@@ -390,9 +416,15 @@ private fun AuthenticatedBikeCareShell(
                                     bikeId = bikeId,
                                     bikesState = bikesState,
                                     componentsState = componentsState,
+                                    lubeState = bikeLubeStates[bikeId],
+                                    lubeIntervalKm = notificationPreferences.lubeIntervalKm,
                                     onBack = { navController.popBackStack() },
                                     onEditBike = { editingBike = it; showBikeSheet = true },
                                     onSaveMileage = { id, newKm -> viewModel.updateBikeMileage(id, newKm) },
+                                    onMarkBikeLubed = { viewModel.markBikeLubed(it) },
+                                    onTogglePostRainClean = { bike, needsClean ->
+                                        viewModel.toggleBikePostRainClean(bike, needsClean)
+                                    },
                                     onAddComponent = { bike ->
                                         viewModel.clearAiEstimate()
                                         componentSheetBike = bike; editingComponent = null; showComponentSheet = true
@@ -461,10 +493,12 @@ private fun AuthenticatedBikeCareShell(
             ComponentFormSheet(
                 bike = targetBike,
                 editingComponent = editingComponent,
+                savedRiderWeightKg = notificationPreferences.riderWeightKg,
                 aiEstimateState = aiEstimateState,
-                onEstimateWithAi = { type, modelName, profile ->
-                    viewModel.estimateComponentLifespan(targetBike, type, modelName, profile)
+                onEstimateWithAi = { type, modelName, profile, riderWeightKg ->
+                    viewModel.estimateComponentLifespan(targetBike, type, modelName, profile, riderWeightKg)
                 },
+                onSaveRiderWeight = { weightKg -> viewModel.setRiderWeightKg(weightKg) },
                 onClearAiEstimate = { viewModel.clearAiEstimate() },
                 onDismiss = {
                     viewModel.clearAiEstimate()
@@ -515,6 +549,9 @@ private fun AuthenticatedBikeCareShell(
                 onToggleStravaSyncNotify = { viewModel.setStravaSyncNotificationsEnabled(it) },
                 onToggleSealantReminder = { viewModel.setSealantReminderEnabled(it) },
                 onSelectSealantIntervalDays = { viewModel.setSealantIntervalDays(it) },
+                onToggleLubeReminders = { viewModel.setLubeRemindersEnabled(it) },
+                onSelectLubeIntervalKm = { viewModel.setLubeIntervalKm(it) },
+                onSaveRiderWeight = { viewModel.setRiderWeightKg(it) },
                 onSendTestNotification = { viewModel.sendTestNotification() },
                 onPermissionMessage = { msg -> viewModel.showMessage(msg) },
                 onDismiss = {

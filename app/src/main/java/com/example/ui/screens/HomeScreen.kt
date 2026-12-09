@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +25,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OilBarrel
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,16 +57,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.domain.Bike
 import com.example.domain.BikeCareCalculations
 import com.example.domain.BikeComponent
 import com.example.domain.Formatters
+import com.example.notifications.BikeLubeState
 import com.example.strava.StravaSession
 import com.example.ui.UiState
 import com.example.ui.components.ComponentProgressCard
@@ -94,6 +101,8 @@ import java.util.Locale
 fun HomeScreen(
     bikesState: UiState<List<Bike>>,
     componentsState: UiState<List<BikeComponent>>,
+    bikeLubeStates: Map<String, BikeLubeState>,
+    lubeIntervalKm: Int,
     selectedBikeId: String?,
     stravaSession: StravaSession,
     isStravaConfigured: Boolean,
@@ -102,6 +111,7 @@ fun HomeScreen(
     onSelectBike: (String) -> Unit,
     onAddFirstBike: () -> Unit,
     onManageBike: (String) -> Unit,
+    onMarkBikeLubed: (Bike) -> Unit,
     onStravaClicked: () -> Unit,
     onStravaQuickSyncClicked: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -147,18 +157,35 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = "BIKECARE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Slate400,
-                        letterSpacing = 1.5.sp
-                    )
-                    Text(
-                        text = "Olá! 👋",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Slate900
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.size(42.dp),
+                        shape = CircleShape,
+                        border = BorderStroke(1.5.dp, Emerald600.copy(alpha = 0.25f))
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.bikecare_icon_fg),
+                            contentDescription = "Logo BikeCare",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "BIKECARE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Slate400,
+                            letterSpacing = 1.5.sp
+                        )
+                        Text(
+                            text = "Olá! 👋",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Slate900
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
@@ -339,6 +366,25 @@ fun HomeScreen(
                                 bikeTotalKm = activeBike.totalKm,
                                 alertComponents = alertComponents,
                                 onClick = { onManageBike(activeBike.id) }
+                            )
+                        }
+                    }
+
+                    // 4b. Lube / post-rain alert banner when due
+                    val activeLubeState = bikeLubeStates[activeBike.id]
+                    val kmSinceLube = activeLubeState?.lastLubeKm?.let {
+                        (activeBike.totalKm - it).coerceAtLeast(0.0)
+                    }
+                    val needsPostRain = activeLubeState?.needsPostRainClean == true
+                    val lubeDue = kmSinceLube != null && kmSinceLube >= lubeIntervalKm
+                    if (needsPostRain || lubeDue) {
+                        item {
+                            LubeAlertBannerCard(
+                                needsPostRain = needsPostRain,
+                                kmSinceLube = kmSinceLube ?: 0.0,
+                                lubeIntervalKm = lubeIntervalKm,
+                                onCardClick = { onManageBike(activeBike.id) },
+                                onMarkLubed = { onMarkBikeLubed(activeBike) }
                             )
                         }
                     }
@@ -753,6 +799,82 @@ private fun AttentionAlertCard(
                         color = if (isCritical) CriticalRed else WarningAmber700
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LubeAlertBannerCard(
+    needsPostRain: Boolean,
+    kmSinceLube: Double,
+    lubeIntervalKm: Int,
+    onCardClick: () -> Unit,
+    onMarkLubed: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onCardClick)
+            .testTag("home_lube_alert_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = WarningAmber50),
+        border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WarningAmber.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (needsPostRain) Icons.Filled.WaterDrop else Icons.Filled.OilBarrel,
+                    contentDescription = null,
+                    tint = WarningAmber700,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (needsPostRain) "Limpeza pós-chuva pendente" else "Hora de lubrificar a corrente",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = WarningAmber700,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (needsPostRain) {
+                        "Limpe, seque e lubrifique após o pedal na chuva."
+                    } else {
+                        "${Formatters.formatKm(kmSinceLube)} rodados (meta: $lubeIntervalKm km)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Slate700
+                )
+            }
+            Button(
+                onClick = onMarkLubed,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Emerald600),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("home_mark_lubed_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Lubrifiquei", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

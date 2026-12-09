@@ -125,6 +125,71 @@ object WearNotificationEvaluator {
         }
     }
 
+    suspend fun evaluateLubeReminders(
+        context: Context,
+        prefsStore: NotificationPreferencesStore,
+        userId: String,
+        bikes: List<Bike>,
+        components: List<BikeComponent>,
+        prefs: NotificationPreferences,
+        triggerPostRainNotification: Boolean
+    ) {
+        if (userId.isBlank() || bikes.isEmpty()) return
+
+        val chainBikeIds = components
+            .filter { it.typeEnum == ComponentType.CHAIN && it.bikeId.isNotBlank() }
+            .map { it.bikeId }
+            .toSet()
+
+        val initialStates = prefsStore.getBikeLubeStates(userId, bikes.map { it.id })
+        val missingBaselines = bikes
+            .filter { bike -> bike.id in chainBikeIds && initialStates[bike.id]?.lastLubeKm == null }
+            .associate { it.id to it.totalKm }
+        if (missingBaselines.isNotEmpty()) {
+            prefsStore.initializeBikeLubeIfMissing(userId, missingBaselines)
+        }
+
+        if (!prefs.lubeRemindersEnabled || !BikeCareNotifier.hasSystemPermission(context)) return
+
+        val lubeStates = if (missingBaselines.isNotEmpty()) {
+            prefsStore.getBikeLubeStates(userId, bikes.map { it.id })
+        } else {
+            initialStates
+        }
+
+        for (bike in bikes) {
+            val state = lubeStates[bike.id] ?: continue
+
+            if (triggerPostRainNotification && state.needsPostRainClean && !state.postRainNotified) {
+                BikeCareNotifier.notifyLubeCare(
+                    context = context,
+                    bikeId = bike.id,
+                    isPostRain = true,
+                    title = "Limpar e lubrificar após chuva (${bike.name})",
+                    body = "Você marcou que pegou chuva com esta bike. Limpe, seque e lubrifique a corrente para evitar ferrugem e desgaste acelerado."
+                )
+                prefsStore.markPostRainNotified(userId, bike.id)
+            }
+
+            val isTrackedForKmLube = bike.id in chainBikeIds || state.lastLubeKm != null
+            val lastLubeKm = state.lastLubeKm
+            if (!isTrackedForKmLube || lastLubeKm == null) continue
+
+            val kmSinceLube = (bike.totalKm - lastLubeKm).coerceAtLeast(0.0)
+            val alreadyNotifiedCycle = state.lastLubeNotifiedKm != null && state.lastLubeNotifiedKm >= lastLubeKm
+            if (kmSinceLube >= prefs.lubeIntervalKm && !alreadyNotifiedCycle) {
+                BikeCareNotifier.notifyLubeCare(
+                    context = context,
+                    bikeId = bike.id,
+                    isPostRain = false,
+                    title = "Hora de lubrificar a corrente (${bike.name})",
+                    body = "Você já rodou ${Formatters.formatKm(kmSinceLube)} desde a última lubrificação (meta: ${prefs.lubeIntervalKm} km)."
+                )
+                prefsStore.markLubeNotified(userId, bike.id, bike.totalKm)
+            }
+        }
+    }
+
     private fun startOfTodayMillis(): Long {
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, 0)

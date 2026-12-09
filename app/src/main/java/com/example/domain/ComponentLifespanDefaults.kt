@@ -89,14 +89,62 @@ object ComponentLifespanDefaults {
             }
         }
 
+    fun defaultBikeWeightKg(bikeType: BikeType): Double = when (bikeType) {
+        BikeType.ROAD -> 8.5
+        BikeType.GRAVEL -> 10.0
+        BikeType.MTB -> 12.5
+        BikeType.URBAN -> 14.0
+    }
+
+    fun isWeightSensitive(componentType: ComponentType): Boolean = when (componentType) {
+        ComponentType.BRAKE_PADS,
+        ComponentType.DISCS,
+        ComponentType.TIRES -> true
+        else -> false
+    }
+
+    /**
+     * Adjusts recommended lifespan for weight-sensitive parts (brake pads, discs, tires)
+     * relative to an 85 kg reference system mass (75 kg rider + 10 kg bike).
+     */
+    fun weightMultiplier(
+        componentType: ComponentType,
+        bikeType: BikeType,
+        bikeWeightKg: Double? = null,
+        riderWeightKg: Double? = null
+    ): Double {
+        if (!isWeightSensitive(componentType)) return 1.0
+        val rider = riderWeightKg?.takeIf { it in 30.0..200.0 } ?: return 1.0
+        val bike = bikeWeightKg?.takeIf { it in 4.0..35.0 } ?: defaultBikeWeightKg(bikeType)
+        val systemMass = rider + bike
+        val referenceMass = 85.0
+        val ratio = referenceMass / systemMass
+
+        return when (componentType) {
+            ComponentType.BRAKE_PADS -> (1.0 + (ratio - 1.0) * 0.90).coerceIn(0.65, 1.30)
+            ComponentType.TIRES -> (1.0 + (ratio - 1.0) * 0.60).coerceIn(0.72, 1.22)
+            ComponentType.DISCS -> (1.0 + (ratio - 1.0) * 0.50).coerceIn(0.75, 1.20)
+            else -> 1.0
+        }
+    }
+
     fun suggestedLifespanKm(
         componentType: ComponentType,
         bikeType: BikeType,
-        usageProfile: UsageProfile = UsageProfile.STANDARD
+        usageProfile: UsageProfile = UsageProfile.STANDARD,
+        bikeWeightKg: Double? = null,
+        riderWeightKg: Double? = null
     ): Double {
-        val raw = baseLifespanKm(componentType, bikeType) * usageProfile.multiplier
-        val roundedHundred = ((raw / 100.0).roundToInt() * 100).toDouble()
-        return max(200.0, roundedHundred)
+        val weightMult = weightMultiplier(
+            componentType = componentType,
+            bikeType = bikeType,
+            bikeWeightKg = bikeWeightKg,
+            riderWeightKg = riderWeightKg
+        )
+        val raw = baseLifespanKm(componentType, bikeType) * usageProfile.multiplier * weightMult
+        val step = if (weightMult == 1.0) 100.0 else 50.0
+        val rounded = ((raw / step).roundToInt() * step)
+        return max(200.0, rounded)
     }
 
     fun inferComponentTypeFromName(rawName: String): ComponentType? {

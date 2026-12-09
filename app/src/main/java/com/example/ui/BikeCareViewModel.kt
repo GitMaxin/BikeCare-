@@ -17,6 +17,7 @@ import com.example.domain.MaintenanceRecord
 import com.example.domain.UsageProfile
 import com.example.notifications.BackgroundWorkScheduler
 import com.example.notifications.BikeCareNotifier
+import com.example.notifications.BikeLubeState
 import com.example.notifications.NotificationPreferences
 import com.example.notifications.NotificationPreferencesStore
 import com.example.notifications.WearNotificationEvaluator
@@ -26,6 +27,7 @@ import com.example.strava.StravaSession
 import com.example.strava.StravaTokenStore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,6 +39,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -131,6 +136,23 @@ class BikeCareViewModel(
                 initialValue = NotificationPreferences()
             )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val bikeLubeStates: StateFlow<Map<String, BikeLubeState>> = bikesState
+        .map { state -> (state as? UiState.Success)?.data.orEmpty().map { it.id } }
+        .distinctUntilChanged()
+        .flatMapLatest { bikeIds ->
+            if (bikeIds.isEmpty()) {
+                flowOf(emptyMap())
+            } else {
+                notificationPrefsStore.observeBikeLubeStates(currentUserId, bikeIds)
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyMap()
+        )
+
     val isStravaConfigured: Boolean
         get() = stravaOAuthManager.isConfigured()
 
@@ -157,11 +179,18 @@ class BikeCareViewModel(
                 val bikes = (bikesUi as? UiState.Success)?.data
                 val components = (compsUi as? UiState.Success)?.data
                 if (bikes != null && components != null) {
+                    val lubeStates = notificationPrefsStore.getBikeLubeStates(currentUserId, bikes.map { it.id })
                     val hasSealant = components.any { it.typeEnum == ComponentType.SEALANT }
-                    val shouldRunSealant = hasSealant && prefs.sealantReminderEnabled
-                    if (lastSealantWorkerState != shouldRunSealant) {
-                        BackgroundWorkScheduler.syncSealantWorker(this@BikeCareViewModel.appContext, shouldRunSealant)
-                        lastSealantWorkerState = shouldRunSealant
+                    val hasLubeTracking = components.any { it.typeEnum == ComponentType.CHAIN } ||
+                        lubeStates.values.any { it.lastLubeKm != null || it.needsPostRainClean }
+                    val shouldRunDailyReminder = (hasSealant && prefs.sealantReminderEnabled) ||
+                        (hasLubeTracking && prefs.lubeRemindersEnabled)
+                    if (lastSealantWorkerState != shouldRunDailyReminder) {
+                        BackgroundWorkScheduler.syncSealantWorker(
+                            this@BikeCareViewModel.appContext,
+                            shouldRunDailyReminder
+                        )
+                        lastSealantWorkerState = shouldRunDailyReminder
                     }
 
                     WearNotificationEvaluator.evaluateWearAlerts(
@@ -179,6 +208,15 @@ class BikeCareViewModel(
                         bikes = bikes,
                         components = components,
                         prefs = prefs
+                    )
+                    WearNotificationEvaluator.evaluateLubeReminders(
+                        context = this@BikeCareViewModel.appContext,
+                        prefsStore = notificationPrefsStore,
+                        userId = currentUserId,
+                        bikes = bikes,
+                        components = components,
+                        prefs = prefs,
+                        triggerPostRainNotification = false
                     )
                 }
             }
@@ -216,17 +254,20 @@ class BikeCareViewModel(
         bike: Bike,
         componentType: ComponentType,
         componentModelName: String,
-        usageProfile: UsageProfile
+        usageProfile: UsageProfile,
+        riderWeightKgOverride: Double? = null
     ) {
         aiEstimateJob?.cancel()
         aiEstimateJob = viewModelScope.launch {
             _aiEstimateState.value = AiEstimateUiState.Loading
             try {
+                val effectiveRiderWeight = riderWeightKgOverride ?: notificationPreferences.value.riderWeightKg
                 val estimate = componentAiEstimator.estimateLifespan(
                     bike = bike,
                     componentType = componentType,
                     componentModelName = componentModelName,
-                    usageProfile = usageProfile
+                    usageProfile = usageProfile,
+                    riderWeightKg = effectiveRiderWeight
                 )
                 _aiEstimateState.value = AiEstimateUiState.Success(estimate)
             } catch (e: TimeoutCancellationException) {
@@ -300,6 +341,52 @@ class BikeCareViewModel(
     fun setSealantIntervalDays(days: Int) {
         viewModelScope.launch {
             notificationPrefsStore.setSealantIntervalDays(currentUserId, days)
+        }
+    }
+
+    fun setRiderWeightKg(weightKg: Double?) {
+        viewModelScope.launch {
+            notificationPrefsStore.setRiderWeightKg(currentUserId, weightKg)
+        }
+    }
+
+    fun setLubeRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            notificationPrefsStore.setLubeRemindersEnabled(currentUserId, enabled)
+        }
+    }
+
+    fun setLubeIntervalKm(km: Int) {
+        viewModelScope.launch {
+            notificationPrefsStore.setLubeIntervalKm(currentUserId, km)
+        }
+    }
+
+    fun markBikeLubed(bike: Bike) {
+        viewModelScope.launch {
+            notificationPrefsStore.markBikeLubed(
+                userId = currentUserId,
+                bikeId = bike.id,
+                currentKm = bike.totalKm,
+                dateIso = Formatters.todayIsoDate()
+            )
+            _snackbarEvents.emit("Lubrificação registrada! Contador zerado para ${bike.name}.")
+        }
+    }
+
+    fun toggleBikePostRainClean(bike: Bike, needsClean: Boolean) {
+        viewModelScope.launch {
+            notificationPrefsStore.setBikePostRainClean(
+                userId = currentUserId,
+                bikeId = bike.id,
+                needsClean = needsClean
+            )
+            val msg = if (needsClean) {
+                "Chuva registrada em ${bike.name}. Lembrete de limpeza pós-pedal ativado."
+            } else {
+                "Limpeza pós-chuva marcada como concluída!"
+            }
+            _snackbarEvents.emit(msg)
         }
     }
 
@@ -530,6 +617,7 @@ class BikeCareViewModel(
         viewModelScope.launch {
             val result = repository.deleteBike(bikeId)
             result.onSuccess {
+                notificationPrefsStore.clearBikeLubeState(currentUserId, bikeId)
                 if (_selectedHomeBikeId.value == bikeId) {
                     _selectedHomeBikeId.value = null
                 }

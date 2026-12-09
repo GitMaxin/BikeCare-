@@ -29,13 +29,17 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBike
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.OilBarrel
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -64,6 +68,7 @@ import com.example.domain.Bike
 import com.example.domain.BikeCareCalculations
 import com.example.domain.BikeComponent
 import com.example.domain.Formatters
+import com.example.notifications.BikeLubeState
 import com.example.ui.UiState
 import com.example.ui.components.ComponentProgressCard
 import com.example.ui.components.DeleteConfirmationDialog
@@ -75,6 +80,7 @@ import com.example.ui.theme.Emerald500
 import com.example.ui.theme.Emerald600
 import com.example.ui.theme.Emerald700
 import com.example.ui.theme.Slate100
+import com.example.ui.theme.Slate200
 import com.example.ui.theme.Slate300
 import com.example.ui.theme.Slate400
 import com.example.ui.theme.Slate50
@@ -83,15 +89,22 @@ import com.example.ui.theme.Slate700
 import com.example.ui.theme.Slate800
 import com.example.ui.theme.Slate900
 import com.example.ui.theme.StravaOrange700
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmber50
+import com.example.ui.theme.WarningAmber700
 
 @Composable
 fun BikeDetailScreen(
     bikeId: String,
     bikesState: UiState<List<Bike>>,
     componentsState: UiState<List<BikeComponent>>,
+    lubeState: BikeLubeState?,
+    lubeIntervalKm: Int,
     onBack: () -> Unit,
     onEditBike: (Bike) -> Unit,
     onSaveMileage: (String, Double) -> Unit,
+    onMarkBikeLubed: (Bike) -> Unit,
+    onTogglePostRainClean: (Bike, Boolean) -> Unit,
     onAddComponent: (Bike) -> Unit,
     onEditComponent: (Bike, BikeComponent) -> Unit,
     onReplaceComponent: (Bike, BikeComponent, Double?) -> Unit,
@@ -472,6 +485,17 @@ fun BikeDetailScreen(
             }
         }
 
+        // Lube & Post-Rain Care Card
+        item {
+            LubeAndCareCard(
+                bike = bike,
+                lubeState = lubeState,
+                lubeIntervalKm = lubeIntervalKm,
+                onMarkLubed = { onMarkBikeLubed(bike) },
+                onTogglePostRain = { needsClean -> onTogglePostRainClean(bike, needsClean) }
+            )
+        }
+
         // Components section header
         item {
             Row(
@@ -580,6 +604,182 @@ fun BikeDetailScreen(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
                         tint = Slate400
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LubeAndCareCard(
+    bike: Bike,
+    lubeState: BikeLubeState?,
+    lubeIntervalKm: Int,
+    onMarkLubed: () -> Unit,
+    onTogglePostRain: (Boolean) -> Unit
+) {
+    val lastLubeKm = lubeState?.lastLubeKm
+    val kmSinceLube = lastLubeKm?.let { (bike.totalKm - it).coerceAtLeast(0.0) }
+    val needsPostRain = lubeState?.needsPostRainClean == true
+    val isDueByKm = kmSinceLube != null && kmSinceLube >= lubeIntervalKm
+    val needsAttention = needsPostRain || isDueByKm
+
+    val progress = if (kmSinceLube != null && lubeIntervalKm > 0) {
+        (kmSinceLube / lubeIntervalKm.toDouble()).toFloat().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("detail_lube_care_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (needsAttention) WarningAmber50 else Color.White
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (needsAttention) WarningAmber.copy(alpha = 0.4f) else Slate100
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (needsAttention) WarningAmber.copy(alpha = 0.18f) else Emerald50),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (needsPostRain) Icons.Filled.WaterDrop else Icons.Filled.OilBarrel,
+                            contentDescription = null,
+                            tint = if (needsAttention) WarningAmber700 else Emerald700,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "Lubrificação e pós-chuva",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Slate900
+                    )
+                }
+
+                val pillText = when {
+                    needsPostRain -> "Pós-chuva"
+                    isDueByKm -> "Lubrificar"
+                    kmSinceLube != null -> "Em dia"
+                    else -> "Novo"
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (needsAttention) WarningAmber.copy(alpha = 0.2f) else Emerald50
+                ) {
+                    Text(
+                        text = pillText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (needsAttention) WarningAmber700 else Emerald700,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val mainSubtitle = when {
+                    needsPostRain ->
+                        "Pedal na chuva registrado — limpe, seque e lubrifique a transmissão."
+                    kmSinceLube != null ->
+                        "Rodou ${Formatters.formatKm(kmSinceLube)} de $lubeIntervalKm km desde a última lubrificação."
+                    else ->
+                        "Toque em \"Lubrifiquei\" após passar cera ou óleo para contar os próximos $lubeIntervalKm km."
+                }
+                Text(
+                    text = mainSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Slate700
+                )
+                if (!lubeState?.lastLubeDate.isNullOrBlank()) {
+                    Text(
+                        text = "Última lubrificação: ${Formatters.formatDatePtBr(lubeState?.lastLubeDate.orEmpty())}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Slate500
+                    )
+                }
+            }
+
+            if (kmSinceLube != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape),
+                    color = if (needsAttention) WarningAmber700 else Emerald600,
+                    trackColor = if (needsAttention) WarningAmber.copy(alpha = 0.2f) else Slate100
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onMarkLubed,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Emerald600),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("detail_mark_lubed_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Lubrifiquei", fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedButton(
+                    onClick = { onTogglePostRain(!needsPostRain) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (needsPostRain) WarningAmber700 else Slate200
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("detail_post_rain_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WaterDrop,
+                        contentDescription = null,
+                        tint = if (needsPostRain) WarningAmber700 else Slate500,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (needsPostRain) "Limpeza feita" else "Peguei chuva",
+                        color = if (needsPostRain) WarningAmber700 else Slate700,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }

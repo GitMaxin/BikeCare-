@@ -105,6 +105,15 @@ class StravaBackgroundSyncWorker(
                 components = components,
                 notifyEnabled = prefs.wearAlertsEnabled
             )
+            WearNotificationEvaluator.evaluateLubeReminders(
+                context = applicationContext,
+                prefsStore = prefsStore,
+                userId = uid,
+                bikes = updatedBikesList,
+                components = components,
+                prefs = prefs,
+                triggerPostRainNotification = true
+            )
 
             Result.success()
         } catch (e: CancellationException) {
@@ -133,7 +142,7 @@ class SealantReminderWorker(
 
         val prefsStore = NotificationPreferencesStore(applicationContext)
         val prefs = prefsStore.getPreferences(uid)
-        if (!prefs.sealantReminderEnabled) {
+        if (!prefs.sealantReminderEnabled && !prefs.lubeRemindersEnabled) {
             BackgroundWorkScheduler.syncSealantWorker(applicationContext, shouldRun = false)
             return Result.success()
         }
@@ -141,21 +150,41 @@ class SealantReminderWorker(
         return try {
             val repository = BikeCareRepository(applicationContext)
             val components = repository.getComponentsOnce(uid)
+            val bikes = repository.getBikesOnce(uid)
+            val lubeStates = prefsStore.getBikeLubeStates(uid, bikes.map { it.id })
+
             val hasSealant = components.any { it.typeEnum == ComponentType.SEALANT }
-            if (!hasSealant) {
+            val hasLubeTracking = components.any { it.typeEnum == ComponentType.CHAIN } ||
+                lubeStates.values.any { it.lastLubeKm != null || it.needsPostRainClean }
+
+            val shouldRunSealant = hasSealant && prefs.sealantReminderEnabled
+            val shouldRunLube = hasLubeTracking && prefs.lubeRemindersEnabled
+            if (!shouldRunSealant && !shouldRunLube) {
                 BackgroundWorkScheduler.syncSealantWorker(applicationContext, shouldRun = false)
                 return Result.success()
             }
 
-            val bikes = repository.getBikesOnce(uid)
-            WearNotificationEvaluator.evaluateSealantReminders(
-                context = applicationContext,
-                prefsStore = prefsStore,
-                userId = uid,
-                bikes = bikes,
-                components = components,
-                prefs = prefs
-            )
+            if (shouldRunSealant) {
+                WearNotificationEvaluator.evaluateSealantReminders(
+                    context = applicationContext,
+                    prefsStore = prefsStore,
+                    userId = uid,
+                    bikes = bikes,
+                    components = components,
+                    prefs = prefs
+                )
+            }
+            if (shouldRunLube) {
+                WearNotificationEvaluator.evaluateLubeReminders(
+                    context = applicationContext,
+                    prefsStore = prefsStore,
+                    userId = uid,
+                    bikes = bikes,
+                    components = components,
+                    prefs = prefs,
+                    triggerPostRainNotification = true
+                )
+            }
             Result.success()
         } catch (e: CancellationException) {
             throw e

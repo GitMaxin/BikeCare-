@@ -22,6 +22,7 @@ object BikeCareNotifier {
     const val CHANNEL_WEAR_ALERTS = "bikecare_wear_alerts"
     const val CHANNEL_STRAVA_SYNC = "bikecare_strava_sync"
     const val CHANNEL_SEALANT_REMINDER = "bikecare_sealant_reminder"
+    const val CHANNEL_LUBE_CARE = "bikecare_lube_care"
 
     const val EXTRA_TARGET_BIKE_ID = "extra_target_bike_id"
 
@@ -57,7 +58,17 @@ object BikeCareNotifier {
             description = appContext.getString(R.string.channel_sealant_desc)
         }
 
-        manager.createNotificationChannels(listOf(wearChannel, stravaChannel, sealantChannel))
+        val lubeChannel = NotificationChannel(
+            CHANNEL_LUBE_CARE,
+            appContext.getString(R.string.channel_lube_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = appContext.getString(R.string.channel_lube_desc)
+        }
+
+        manager.createNotificationChannels(
+            listOf(wearChannel, stravaChannel, sealantChannel, lubeChannel)
+        )
     }
 
     fun hasSystemPermission(context: Context): Boolean {
@@ -128,13 +139,33 @@ object BikeCareNotifier {
         )
     }
 
+    fun notifyLubeCare(
+        context: Context,
+        bikeId: String,
+        isPostRain: Boolean,
+        title: String,
+        body: String
+    ) {
+        val base = if (isPostRain) 70_000 else 60_000
+        val notificationId = base + (bikeId.hashCode() and 0x3FFF)
+        postNotification(
+            context = context,
+            channelId = CHANNEL_LUBE_CARE,
+            notificationId = notificationId,
+            title = title,
+            body = body,
+            priority = NotificationCompat.PRIORITY_DEFAULT,
+            targetBikeId = bikeId
+        )
+    }
+
     fun notifyTestAlert(context: Context) {
         postNotification(
             context = context,
             channelId = CHANNEL_WEAR_ALERTS,
             notificationId = TEST_NOTIFICATION_ID,
             title = "Notificações do BikeCare ativas!",
-            body = "Você receberá avisos quando alguma peça chegar a 20% ou 10%, ao sincronizar com o Strava e para selante se cadastrado.",
+            body = "Você receberá avisos quando alguma peça chegar a 20% ou 10%, lembretes de lubrificação da corrente, ao sincronizar com o Strava e para selante se cadastrado.",
             priority = NotificationCompat.PRIORITY_HIGH,
             targetBikeId = null
         )
