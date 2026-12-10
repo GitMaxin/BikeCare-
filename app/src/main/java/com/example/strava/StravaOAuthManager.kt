@@ -7,12 +7,19 @@ import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import retrofit2.HttpException
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
@@ -52,13 +59,15 @@ class StravaOAuthManager(
         var serverSocket: ServerSocket? = null
         try {
             // Dual-stack wildcard socket so both IPv4 (127.0.0.1) and IPv6 (::1) localhost work
-            serverSocket = ServerSocket(0, 16).apply {
+            serverSocket = ServerSocket(0, 32).apply {
                 soTimeout = CALLBACK_TIMEOUT_MS
             }
             val port = serverSocket.localPort
             val redirectUri = "http://localhost:$port/strava-callback"
 
-            val authUri = Uri.parse("https://www.strava.com/oauth/mobile/authorize")
+            // Use the standard web OAuth endpoint so the browser handles the loopback redirect cleanly
+            // instead of getting stuck inside the Strava native app's mobile OAuth handler.
+            val authUri = Uri.parse("https://www.strava.com/oauth/authorize")
                 .buildUpon()
                 .appendQueryParameter("client_id", BuildConfig.STRAVA_CLIENT_ID.trim())
                 .appendQueryParameter("redirect_uri", redirectUri)
@@ -69,14 +78,15 @@ class StravaOAuthManager(
                 .build()
 
             withContext(Dispatchers.Main) {
-                val intent = Intent(Intent.ACTION_VIEW, authUri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                val intent = Intent(Intent.ACTION_VIEW, authUri)
                 launchBrowser(intent)
             }
 
             // Wait for Strava loopback redirect
             val params = awaitLoopbackCallback(serverSocket)
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Tempo esgotado aguardando autorização do Strava. Tente novamente.")
+                )
             if (params["error"] != null) {
                 return@withContext Result.failure(
                     IllegalStateException("Autorização no Strava recusada ou cancelada.")
@@ -117,6 +127,14 @@ class StravaOAuthManager(
             Result.success(athlete)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: HttpException) {
+            Log.w(TAG, "Strava HTTP error: ${e.code()}")
+            val msg = when (e.code()) {
+                401, 403 -> "Strava recusou a conexão (HTTP ${e.code()}). Verifique o limite de atletas no painel do Strava."
+                429 -> "Muitas solicitações ao Strava. Tente novamente em alguns minutos."
+                else -> "Erro do Strava (HTTP ${e.code()}). Tente novamente."
+            }
+            Result.failure(IllegalStateException(msg, e))
         } catch (e: Exception) {
             Log.w(TAG, "Strava OAuth error: ${e.javaClass.simpleName}")
             Result.failure(e)
@@ -179,34 +197,65 @@ class StravaOAuthManager(
         tokenStore.clearSession(userId)
     }
 
-    private fun awaitLoopbackCallback(serverSocket: ServerSocket): Map<String, String> {
-        val deadlineMs = System.currentTimeMillis() + CALLBACK_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadlineMs) {
-            val remainingMs = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1000)
-            serverSocket.soTimeout = remainingMs
-            serverSocket.accept().use { client ->
-                if (!client.inetAddress.isLoopbackAddress) {
-                    return@use
+    private suspend fun awaitLoopbackCallback(serverSocket: ServerSocket): Map<String, String>? {
+        return withTimeoutOrNull(CALLBACK_TIMEOUT_MS.toLong()) {
+            coroutineScope {
+                val callbackResult = CompletableDeferred<Map<String, String>>()
+                val acceptJob = launch(Dispatchers.IO) {
+                    while (!callbackResult.isCompleted && !serverSocket.isClosed) {
+                        val client = try {
+                            serverSocket.accept()
+                        } catch (_: SocketException) {
+                            break
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        launch(Dispatchers.IO) {
+                            handleLoopbackSocket(client, callbackResult)
+                        }
+                    }
                 }
-                val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
+                try {
+                    callbackResult.await()
+                } finally {
+                    acceptJob.cancel()
+                    try {
+                        serverSocket.close()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleLoopbackSocket(
+        client: Socket,
+        callbackResult: CompletableDeferred<Map<String, String>>
+    ) {
+        client.use { socket ->
+            try {
+                if (!socket.inetAddress.isLoopbackAddress) {
+                    return
+                }
+                // Short timeout prevents Chrome/Samsung speculative preconnect sockets from stalling
+                socket.soTimeout = CLIENT_READ_TIMEOUT_MS
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
                 val requestLine = reader.readLine().orEmpty()
+                if (requestLine.isBlank()) {
+                    return
+                }
                 var line: String? = reader.readLine()
                 while (!line.isNullOrEmpty()) {
                     line = reader.readLine()
                 }
 
-                // Ignore speculative preconnects from Chrome
-                if (requestLine.isBlank()) {
-                    return@use
-                }
-
                 val target = requestLine.split(" ").getOrNull(1).orEmpty()
                 val path = target.substringBefore("?")
                 if (path != "/strava-callback") {
-                    val writer = OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)
+                    val writer = OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)
                     writer.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                     writer.flush()
-                    return@use
+                    return
                 }
 
                 val query = target.substringAfter("?", "")
@@ -247,26 +296,29 @@ class StravaOAuthManager(
                         <p>Autorização recebida! Se o aplicativo não abrir automaticamente, toque no botão abaixo.</p>
                         <a class="btn" href="bikecare://strava-done">Voltar para o BikeCare</a>
                       </div>
+                      <script>setTimeout(function(){window.location.href="bikecare://strava-done";},100);</script>
                     </body>
                     </html>
                 """.trimIndent()
                 val bodyBytes = html.toByteArray(StandardCharsets.UTF_8)
-                val writer = OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)
+                val writer = OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)
                 writer.write("HTTP/1.1 200 OK\r\n")
                 writer.write("Content-Type: text/html; charset=UTF-8\r\n")
                 writer.write("Content-Length: ${bodyBytes.size}\r\n")
                 writer.write("Connection: close\r\n\r\n")
                 writer.write(html)
                 writer.flush()
-                return params
+                callbackResult.complete(params)
+            } catch (_: Exception) {
+                // Ignore transient preconnect/timeout sockets
             }
         }
-        return emptyMap()
     }
 
     private companion object {
         const val TAG = "StravaOAuth"
         const val CALLBACK_TIMEOUT_MS = 180_000
+        const val CLIENT_READ_TIMEOUT_MS = 5_000
         const val PLACEHOLDER_CLIENT_ID = "YOUR_STRAVA_CLIENT_ID"
         const val PLACEHOLDER_CLIENT_SECRET = "YOUR_STRAVA_CLIENT_SECRET"
     }

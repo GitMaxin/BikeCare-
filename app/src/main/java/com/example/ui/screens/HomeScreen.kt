@@ -115,6 +115,7 @@ fun HomeScreen(
     onStravaClicked: () -> Unit,
     onStravaQuickSyncClicked: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onRetrySync: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var showSignOutConfirm by remember { mutableStateOf(false) }
@@ -247,7 +248,10 @@ fun HomeScreen(
 
             is UiState.Error -> {
                 item {
-                    ErrorBannerCard(message = bikesState.message)
+                    ErrorBannerCard(
+                        message = bikesState.message,
+                        onRetry = onRetrySync
+                    )
                 }
             }
 
@@ -881,18 +885,51 @@ private fun LubeAlertBannerCard(
 }
 
 @Composable
-fun ErrorBannerCard(message: String) {
+fun ErrorBannerCard(
+    message: String,
+    onRetry: (() -> Unit)? = null
+) {
+    val isPermissionError = message.contains("PERMISSION_DENIED", ignoreCase = true) ||
+        message.contains("insufficient permissions", ignoreCase = true)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         border = BorderStroke(1.dp, CriticalRed.copy(alpha = 0.3f))
     ) {
-        Text(
-            text = message,
-            color = CriticalRed,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(16.dp)
-        )
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = if (isPermissionError) {
+                    "Não foi possível acessar seus dados na nuvem ($message)."
+                } else {
+                    message
+                },
+                color = CriticalRed,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (isPermissionError) {
+                Text(
+                    text = "Toque em \"Tentar novamente\" para renovar seu login ou tente sair e entrar novamente.",
+                    color = Slate500,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (onRetry != null) {
+                TextButton(
+                    onClick = onRetry,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("error_retry_button")
+                ) {
+                    Text(
+                        text = "Tentar novamente",
+                        color = Emerald600,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
     }
 }

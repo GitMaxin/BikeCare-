@@ -42,9 +42,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +86,7 @@ import com.example.strava.StravaOAuthManager
 import com.example.strava.StravaTokenStore
 import com.example.ui.components.BikeFormSheet
 import com.example.ui.components.ComponentFormSheet
+import com.example.ui.components.LaunchSplashOverlay
 import com.example.ui.components.MaintenanceFormSheet
 import com.example.ui.components.NotificationSettingsSheet
 import com.example.ui.components.StravaSetupGuideSheet
@@ -132,21 +135,39 @@ fun BikeCareApp(
     onConsumedNotificationTarget: () -> Unit = {}
 ) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var authSessionNonce by rememberSaveable { mutableIntStateOf(0) }
+    var showLaunchSplash by rememberSaveable { mutableStateOf(true) }
+
     DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            val nextUser = auth.currentUser
+            if (currentUser != null && nextUser == null) {
+                authSessionNonce += 1
+            }
+            currentUser = nextUser
+        }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        key(user.uid) {
-            AuthenticatedBikeCareShell(
-                currentUserId = user.uid,
-                targetBikeIdFromNotification = targetBikeIdFromNotification,
-                onConsumedNotificationTarget = onConsumedNotificationTarget
+    Box(modifier = Modifier.fillMaxSize()) {
+        val user = currentUser
+        if (user == null) {
+            AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        } else {
+            key(user.uid, authSessionNonce) {
+                AuthenticatedBikeCareShell(
+                    currentUserId = user.uid,
+                    sessionKey = "${user.uid}:$authSessionNonce",
+                    targetBikeIdFromNotification = targetBikeIdFromNotification,
+                    onConsumedNotificationTarget = onConsumedNotificationTarget
+                )
+            }
+        }
+
+        if (showLaunchSplash) {
+            LaunchSplashOverlay(
+                onFinished = { showLaunchSplash = false }
             )
         }
     }
@@ -155,6 +176,7 @@ fun BikeCareApp(
 @Composable
 private fun AuthenticatedBikeCareShell(
     currentUserId: String,
+    sessionKey: String,
     targetBikeIdFromNotification: String?,
     onConsumedNotificationTarget: () -> Unit
 ) {
@@ -164,7 +186,7 @@ private fun AuthenticatedBikeCareShell(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: BikeCareViewModel = viewModel(
-        key = currentUserId,
+        key = sessionKey,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
@@ -389,6 +411,7 @@ private fun AuthenticatedBikeCareShell(
                                     },
                                     onStravaQuickSyncClicked = { viewModel.syncStravaBikes() },
                                     onOpenNotificationSettings = { showNotificationSettingsSheet = true },
+                                    onRetrySync = { viewModel.retryDataSync() },
                                     onSignOut = {
                                         BackgroundWorkScheduler.cancelAll(context)
                                         signOutUser(credentialManager, scope)

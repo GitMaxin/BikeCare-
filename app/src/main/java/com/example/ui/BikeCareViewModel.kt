@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.ComponentAiEstimator
 import com.example.ai.ComponentLifespanEstimate
+import com.example.auth.authStateFlow
 import com.example.data.BikeCareRepository
 import com.example.domain.Bike
 import com.example.domain.BikeComponent
@@ -25,6 +26,8 @@ import com.example.strava.StravaGearDto
 import com.example.strava.StravaOAuthManager
 import com.example.strava.StravaSession
 import com.example.strava.StravaTokenStore
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -45,6 +48,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlin.math.abs
 
 sealed interface UiState<out T> {
@@ -70,16 +74,36 @@ class BikeCareViewModel(
 ) : ViewModel() {
     private val appContext = appContext.applicationContext
 
-    val bikesState: StateFlow<UiState<List<Bike>>> = repository.observeBikes(currentUserId)
-        .map<List<Bike>, UiState<List<Bike>>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing bikes", rootError)
-            emit(UiState.Error(rootError.localizedMessage ?: "Erro ao carregar bicicletas"))
+    private val syncRetryTrigger = MutableStateFlow(0)
+    private val activeAuthUid = Firebase.auth.authStateFlow()
+        .map { it?.uid }
+        .distinctUntilChanged()
+    private val dataSyncTrigger = combine(activeAuthUid, syncRetryTrigger) { uid, retry ->
+        uid to retry
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val bikesState: StateFlow<UiState<List<Bike>>> = dataSyncTrigger
+        .flatMapLatest { (uid, _) ->
+            if (uid != currentUserId) {
+                flowOf(UiState.Loading)
+            } else {
+                repository.observeBikes(currentUserId)
+                    .map<List<Bike>, UiState<List<Bike>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        if (Firebase.auth.currentUser?.uid != currentUserId) {
+                            emit(UiState.Loading)
+                        } else {
+                            val rootError = firestoreError ?: error
+                            Log.w(TAG, "Error observing bikes", rootError)
+                            emit(UiState.Error(rootError.localizedMessage ?: "Erro ao carregar bicicletas"))
+                        }
+                    }
+            }
         }
         .stateIn(
             scope = viewModelScope,
@@ -87,16 +111,28 @@ class BikeCareViewModel(
             initialValue = UiState.Loading
         )
 
-    val componentsState: StateFlow<UiState<List<BikeComponent>>> = repository.observeComponents(currentUserId)
-        .map<List<BikeComponent>, UiState<List<BikeComponent>>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing components", rootError)
-            emit(UiState.Error(rootError.localizedMessage ?: "Erro ao carregar componentes"))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val componentsState: StateFlow<UiState<List<BikeComponent>>> = dataSyncTrigger
+        .flatMapLatest { (uid, _) ->
+            if (uid != currentUserId) {
+                flowOf(UiState.Loading)
+            } else {
+                repository.observeComponents(currentUserId)
+                    .map<List<BikeComponent>, UiState<List<BikeComponent>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        if (Firebase.auth.currentUser?.uid != currentUserId) {
+                            emit(UiState.Loading)
+                        } else {
+                            val rootError = firestoreError ?: error
+                            Log.w(TAG, "Error observing components", rootError)
+                            emit(UiState.Error(rootError.localizedMessage ?: "Erro ao carregar componentes"))
+                        }
+                    }
+            }
         }
         .stateIn(
             scope = viewModelScope,
@@ -104,16 +140,28 @@ class BikeCareViewModel(
             initialValue = UiState.Loading
         )
 
-    val maintenanceState: StateFlow<UiState<List<MaintenanceRecord>>> = repository.observeMaintenance(currentUserId)
-        .map<List<MaintenanceRecord>, UiState<List<MaintenanceRecord>>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing maintenance", rootError)
-            emit(UiState.Error(rootError.localizedMessage ?: "Erro ao carregar manutenções"))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val maintenanceState: StateFlow<UiState<List<MaintenanceRecord>>> = dataSyncTrigger
+        .flatMapLatest { (uid, _) ->
+            if (uid != currentUserId) {
+                flowOf(UiState.Loading)
+            } else {
+                repository.observeMaintenance(currentUserId)
+                    .map<List<MaintenanceRecord>, UiState<List<MaintenanceRecord>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        if (Firebase.auth.currentUser?.uid != currentUserId) {
+                            emit(UiState.Loading)
+                        } else {
+                            val rootError = firestoreError ?: error
+                            Log.w(TAG, "Error observing maintenance", rootError)
+                            emit(UiState.Error(rootError.localizedMessage ?: "Erro ao carregar manutenções"))
+                        }
+                    }
+            }
         }
         .stateIn(
             scope = viewModelScope,
@@ -303,6 +351,13 @@ class BikeCareViewModel(
     fun showMessage(message: String) {
         viewModelScope.launch {
             _snackbarEvents.emit(message)
+        }
+    }
+
+    fun retryDataSync() {
+        viewModelScope.launch {
+            runCatching { Firebase.auth.currentUser?.getIdToken(true)?.await() }
+            syncRetryTrigger.value += 1
         }
     }
 
