@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
 import com.example.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -58,6 +61,9 @@ class StravaOAuthManager(
 
         var serverSocket: ServerSocket? = null
         try {
+            // Keep process unfrozen on Samsung/Android 14+ while browser handles OAuth
+            StravaAuthKeepAliveService.start(appContext)
+
             // Dual-stack wildcard socket so both IPv4 (127.0.0.1) and IPv6 (::1) localhost work
             serverSocket = ServerSocket(0, 32).apply {
                 soTimeout = CALLBACK_TIMEOUT_MS
@@ -65,8 +71,6 @@ class StravaOAuthManager(
             val port = serverSocket.localPort
             val redirectUri = "http://localhost:$port/strava-callback"
 
-            // Use the standard web OAuth endpoint so the browser handles the loopback redirect cleanly
-            // instead of getting stuck inside the Strava native app's mobile OAuth handler.
             val authUri = Uri.parse("https://www.strava.com/oauth/authorize")
                 .buildUpon()
                 .appendQueryParameter("client_id", BuildConfig.STRAVA_CLIENT_ID.trim())
@@ -78,8 +82,7 @@ class StravaOAuthManager(
                 .build()
 
             withContext(Dispatchers.Main) {
-                val intent = Intent(Intent.ACTION_VIEW, authUri)
-                launchBrowser(intent)
+                launchBrowser(buildAuthBrowserIntent(authUri))
             }
 
             // Wait for Strava loopback redirect
@@ -139,6 +142,7 @@ class StravaOAuthManager(
             Log.w(TAG, "Strava OAuth error: ${e.javaClass.simpleName}")
             Result.failure(e)
         } finally {
+            StravaAuthKeepAliveService.stop(appContext)
             try {
                 serverSocket?.close()
             } catch (_: Exception) {
@@ -315,9 +319,28 @@ class StravaOAuthManager(
         }
     }
 
+    private fun buildAuthBrowserIntent(authUri: Uri): Intent {
+        val customTabsPackage = CustomTabsClient.getPackageName(appContext, null)
+        if (!customTabsPackage.isNullOrBlank()) {
+            val colors = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(0xFFFAF0D4.toInt())
+                .build()
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colors)
+                .setShowTitle(true)
+                .build()
+            return customTabsIntent.intent.apply {
+                setPackage(customTabsPackage)
+                data = authUri
+            }
+        }
+        return Intent(Intent.ACTION_VIEW, authUri)
+    }
+
     private companion object {
         const val TAG = "StravaOAuth"
-        const val CALLBACK_TIMEOUT_MS = 180_000
+        // Must stay under Android's 3-minute shortService foreground service limit
+        const val CALLBACK_TIMEOUT_MS = 150_000
         const val CLIENT_READ_TIMEOUT_MS = 5_000
         const val PLACEHOLDER_CLIENT_ID = "YOUR_STRAVA_CLIENT_ID"
         const val PLACEHOLDER_CLIENT_SECRET = "YOUR_STRAVA_CLIENT_SECRET"

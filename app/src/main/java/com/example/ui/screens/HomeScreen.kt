@@ -594,6 +594,7 @@ private fun StravaIntegrationCard(
                 )
                 val subtitle = when {
                     !isConfigured -> "Configure suas credenciais no painel Secrets"
+                    isBusy && !isConnected -> "Aguardando autorização no navegador..."
                     isConnected -> {
                         val lastSync = if (session.lastSyncEpochMs > 0L) {
                             val sdf = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR"))
